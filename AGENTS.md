@@ -209,6 +209,7 @@ before blaming CORS or the backend.
 ## Git workflow (mandatory)
 
 - **Issue first:** every request must be written or linked to a GitHub Issue before work starts; use the issue number in branch, commit and PR references. Track work in the issue body/checklists.
+- **Issue content standard:** every GitHub Issue body must be written in English and be complete and detailed. Include the relevant context/goal, scope, requirements checklist, acceptance criteria, verification/test plan, dependencies/risks, out-of-scope items, and references. When converting or translating source materials, preserve all technical constraints, edge cases, operational/security/accessibility requirements, and open decisions; never replace detail with a short summary.
 - **Branch first:** never edit or commit development changes directly on `main`. Before any feat, fix, refactor, docs, test, chore or config change:
   ```bash
   git switch main
