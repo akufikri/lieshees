@@ -23,6 +23,10 @@ All notable changes to Lieshees are documented here.
 - Added `CONTRIBUTING.md` covering contribution scope, issue quality, branch/PR
   workflow, human ownership/readiness, verification evidence, code/docs
   expectations, licensing, and review process.
+- Added UI-derived logo SVG at `assets/branding/lieshees-logo.svg` and six
+  populated synthetic-data dashboard screenshots under `assets/screenshots/`;
+  expanded README with interface preview, installer CLI, architecture, security,
+  contributing and licensing sections.
 
 ## [0.1.0] - 2026-12-26
 

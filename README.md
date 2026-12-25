@@ -1,19 +1,30 @@
-# 🛡️ Lieshees
+<p align="center">
+  <img src="assets/branding/lieshees-logo.svg" alt="Lieshees logo" width="88" height="88">
+</p>
 
-[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
-[![Docs: CC BY-SA 4.0](https://img.shields.io/badge/docs-CC--BY--SA--4.0-lightgrey.svg)](LICENSES/CC-BY-SA-4.0.txt)
-[![Release](https://img.shields.io/badge/release-v0.1.0-blue.svg)](https://github.com/akufikri/lieshees/releases/tag/v0.1.0)
-[![Rust workspace](https://img.shields.io/badge/Rust-workspace-orange.svg)](Cargo.toml)
-[![Next.js 16](https://img.shields.io/badge/Next.js-16-black.svg)](package.json)
+<h1 align="center">Lieshees</h1>
 
-Lieshees is a self-hosted web defense and deception gateway. It combines a
-Rust control plane, a policy-driven Guard reverse proxy and a web dashboard for
-managing domains, upstreams, policies and operational visibility.
+<p align="center"><strong>Self-hosted web defense and deception gateway.</strong></p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
+  <a href="LICENSES/CC-BY-SA-4.0.txt"><img src="https://img.shields.io/badge/docs-CC--BY--SA--4.0-lightgrey.svg" alt="Docs: CC BY-SA 4.0"></a>
+  <a href="https://github.com/akufikri/lieshees/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-blue.svg" alt="Release v0.1.0"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-workspace-orange.svg" alt="Rust workspace"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16"></a>
+</p>
+
+Lieshees combines a Rust control plane, a policy-driven Guard reverse proxy, and
+a Next.js dashboard for managing domains, upstreams, policies, and operational
+visibility. It is designed for self-hosted environments where an operator wants
+a reviewable gateway, local SQLite storage, and an honest view of what is and
+is not implemented.
 
 ## Contents
 
+- [Interface preview](#interface-preview)
 - [Quick start](#quick-start)
-- [Launcher commands](#launcher-commands)
+- [Installer CLI commands](#installer-cli-commands)
 - [Requirements](#requirements)
 - [Releases and versions](#releases-and-versions)
 - [Manual setup](#manual-setup)
@@ -22,7 +33,28 @@ managing domains, upstreams, policies and operational visibility.
 - [Runtime files and security](#runtime-files-and-security)
 - [Verification](#verification)
 - [Current limits](#current-limits)
+- [Contributing workflow](#contributing-workflow)
+- [Security reporting](#security-reporting)
 - [License and third-party notices](#license-and-third-party-notices)
+
+## Interface preview
+
+Screenshots below use synthetic demo data seeded in an isolated local runtime
+(temporary database and temporary runtime directory). No real customer traffic,
+credentials, or secrets are shown. Unimplemented backend actions remain labeled
+in the UI.
+
+| Overview | Domains |
+| --- | --- |
+| ![Lieshees Overview dashboard showing metrics, traffic chart, and system status](assets/screenshots/overview.png) | ![Lieshees Domains page listing active, verified, and pending domains](assets/screenshots/domains.png) |
+
+| Policies | Traffic |
+| --- | --- |
+| ![Lieshees Policies page showing published, draft, and superseded policy versions](assets/screenshots/policies.png) | ![Lieshees Traffic page showing stored event volume and action breakdown](assets/screenshots/traffic.png) |
+
+| Security events | Incidents |
+| --- | --- |
+| ![Lieshees Security events page with synthetic event records, risk values, and rule IDs](assets/screenshots/events.png) | ![Lieshees Incidents page with synthetic review records and confidence values](assets/screenshots/incidents.png) |
 
 ## Quick start
 
@@ -34,10 +66,10 @@ pnpm start
 
 Equivalent direct invocation: `node bin/lieshees.mjs start`.
 
-On first run the CLI builds missing Rust binaries/dashboard files, creates the
-runtime directory `~/.lieshees` (override with `LIESHEES_HOME`), generates the
-master key and SQLite database, creates the first admin account, and serves the
-dashboard at:
+The cross-platform Node.js installer CLI builds missing Rust binaries and
+dashboard files, creates the runtime directory `~/.lieshees` (override with
+`LIESHEES_HOME`), generates the master key and SQLite database, creates the
+first admin account, and serves the dashboard at:
 
 ```text
 http://127.0.0.1:8081
@@ -47,9 +79,12 @@ The admin password is printed once; the TOTP secret and recovery codes are
 saved to `~/.lieshees/admin-bootstrap.txt` with mode `600`. Keep that file
 private.
 
-## Installer CLI commands
+The previous Bash launcher (`lieshees.sh`) has been replaced by
+`bin/lieshees.mjs` and package scripts/bin metadata. Node.js >= 18 is already
+required for the dashboard, so the CLI adds no new runtime dependency and works
+on macOS, Linux, and Windows.
 
-The cross-platform Node CLI lives at `bin/lieshees.mjs` and is wired into `package.json` (`"bin": {"lieshees": ...}`). Use the pnpm scripts or invoke `node bin/lieshees.mjs <command>` directly.
+## Installer CLI commands
 
 | Command | What it does |
 | --- | --- |
@@ -60,8 +95,11 @@ The cross-platform Node CLI lives at `bin/lieshees.mjs` and is wired into `packa
 | `pnpm status` / `node bin/lieshees.mjs status` | Show backend, dev server and Guard status |
 | `pnpm logs [backend\|dev\|guard]` | Follow logs from the runtime directory |
 | `pnpm stop` / `node bin/lieshees.mjs stop` | Stop processes started by the CLI |
+| `node bin/lieshees.mjs help` | Show CLI usage |
 
-Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding, for example `node bin/lieshees.mjs start --rebuild`. The CLI defaults can be changed with environment variables:
+Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding, for
+example `node bin/lieshees.mjs start --rebuild`. The CLI defaults can be changed
+with environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -78,7 +116,7 @@ Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding, for
 ## Requirements
 
 - Rust stable toolchain with `cargo` (<https://rustup.rs>)
-- Node.js >=18 and pnpm 11.0.3 (`corepack enable` or install pnpm directly)
+- Node.js >= 18 and pnpm 11.0.3 (`corepack enable` or install pnpm directly)
 - macOS, Linux, or Windows (cross-platform Node CLI)
 
 The dashboard uses Next.js 16.5.3, shadcn/Base UI, Tailwind CSS 4, TanStack Table
@@ -101,8 +139,8 @@ LIESHEES_PROFILE=release pnpm start
 
 ## Manual setup
 
-The launcher automates these steps, but each component can be run directly from
-the repository root.
+The installer CLI automates these steps, but each component can be run directly
+from the repository root.
 
 ### Rust workspace
 
@@ -169,7 +207,8 @@ proxy targets `127.0.0.1:8081`.
 
 Dashboard layout: `src/app/(dashboard)/` route pages, `src/components/` shell
 and UI, `src/lib/` API client/schemas/types, `src/hooks/use-api.ts` data hooks,
-and `src/components/ui/` shadcn components.
+and `src/components/ui/` shadcn components. Branding assets live under
+`assets/branding/`; README screenshots live under `assets/screenshots/`.
 
 ## Architecture
 
@@ -189,6 +228,8 @@ Admin/API client -> Rust backend API -> SQLite
   domains, policies, audit and snapshot publication.
 - **Dashboard:** Next.js static export for domain/policy management and
   read-only operational views.
+- **Installer CLI:** `bin/lieshees.mjs` manages build, runtime initialization,
+  first-run admin creation, process lifecycle, health checks and logs.
 
 ## Backend API
 
@@ -214,8 +255,8 @@ marks it active and writes a Guard snapshot.
 
 ## Runtime files and security
 
-The launcher stores runtime state outside the repository in
-`$LIESHEES_HOME` (`~/.lieshees` by default):
+The CLI stores runtime state outside the repository in `$LIESHEES_HOME`
+(`~/.lieshees` by default):
 
 - `config.json` - backend configuration
 - `master.key` - 32-byte master key, mode `600`
@@ -254,7 +295,8 @@ recovery codes; session cookies with CSRF protection; bearer tokens and logout;
 domain draft creation with DNS TXT verification, token reissue and upstream
 editing; policy drafts, publish and rollback; read-only Events, Incidents,
 Audit, Traffic, rate-limit, decoy, storage, security and settings views;
-backend health endpoints and Guard metrics; summary alias for metrics.
+backend health endpoints and Guard metrics; summary alias for metrics; the Node
+installer CLI.
 
 **Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
 decoy routing, active retention cleanup, master-key rotation, server-side
@@ -284,13 +326,21 @@ git switch -c feat/<issue-number>-<short-slug>   # or fix/, docs/, refactor/
 
 Make the change, run relevant verification, push the branch, and open a PR
 referencing the issue (`Closes #N`). Merge only after checks pass; do not commit
-development changes directly to `main`.
+development changes directly to `main`. `main` is protected by an active
+repository ruleset requiring pull requests and blocking deletion/force-pushes.
 
 GitHub Issues are written in English with complete, detailed information:
 context/goal, scope, requirements checklist, acceptance criteria,
 verification/test notes, dependencies/risks, out-of-scope items, and references
 where applicable. When importing or translating source notes, keep all
 technical constraints and open decisions rather than summarizing them away.
+
+## Security reporting
+
+Please report vulnerabilities privately through
+[GitHub Security Advisories](https://github.com/akufikri/lieshees/security/advisories/new)
+rather than public issues. See [`SECURITY.md`](SECURITY.md) for supported
+versions, scope, research expectations, and disclosure guidance.
 
 ## License and third-party notices
 
