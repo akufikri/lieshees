@@ -1,226 +1,160 @@
+<p align="center">
+  <img src="assets/branding/lieshees-logo.png" alt="Lieshees" width="420">
+</p>
+
 # Lieshees
 
-Self-hosted web defense and deception gateway: observe suspicious automation,
-apply bounded per-domain controls, and investigate interactions with isolated
-decoys. One installation protects multiple domains; the data plane and control
-plane are Rust, the future dashboard is Astro.
+A self-hosted web defense and deception gateway. The Rust workspace contains
+`lieshees-core`, `lieshees-guard`, and `lieshees-backend`; an Astro 7 dashboard
+is served same-origin by the backend.
 
-Status: Draft v0.2. Early Phase 1 implementation exists: the Rust
-`lieshees-guard` proxy and shared snapshot validation crate. Control plane,
-SQLite storage, detection actions, challenge, decoy and Astro dashboard are not
-built yet. Decisions marked provisional are tracked in
-[`docs/DECISIONS.md`](docs/DECISIONS.md).
+## Current status
+
+**Implemented and usable:** admin authentication with Argon2id, TOTP and
+recovery codes; session cookies with CSRF protection; bearer tokens and logout;
+domain draft creation with DNS TXT verification, verification and upstream
+editing; policy drafts, publish and rollback; read-only Events, Incidents and
+Audit views; backend health endpoints and Guard metrics. Policy publication
+currently documents `{"mode":"observe"}` only.
+
+**Prototype or not enforced yet:** the traffic sample chart is illustrative,
+not live telemetry. Rate limiting is not an active traffic control. The dungeon
+challenge is a dynamic client-side prototype, not server-verified. Decoy
+environments, storage/retention backup automation, key rotation, PostgreSQL,
+post-quantum cryptography and AI detection are not implemented.
 
 ## Architecture at a glance
 
 ```text
-Client -> ingress/TLS -> host validation -> policy snapshot -> signals
+Client -> Guard ingress/TLS -> host validation -> policy snapshot -> signals
        -> decision -> upstream OR challenge OR short block OR isolated decoy
        -> bounded event queue -> background writer -> storage
+
+Admin browser -> same-origin Astro dashboard -> Rust backend API -> SQLite
+                                      backend publishes snapshot -> Guard
 ```
 
-- Guard (data plane) never queries the database per request; it runs an
-  immutable validated policy snapshot with explicit TTL.
-- Backend (control plane) manages admins, domains, policy versions, incidents,
-  SQLite storage, audit and backups. Admin API is not public by default.
-- SQLite is the single-host default; PostgreSQL is optional only after
-  measured need. No multi-tenant isolation guarantee.
-- Everything is read-only toward third parties; decoys are synthetic and
-  isolated, with no production data or unrestricted egress.
+- **Core:** shared host, snapshot and upstream validation.
+- **Guard:** Rust HTTP(S) reverse proxy; routes against a validated immutable
+  snapshot rather than querying the database per request.
+- **Backend:** Rust control plane with SQLite storage, admin API, auth,
+  domains, policies, audit and snapshot publication.
+- **Dashboard:** Astro 7 UI served by the backend from `dashboard/dist`.
 
-## Documents
+## Screenshots
 
-| File | Covers |
-|---|---|
-| [`docs/PRD.md`](docs/PRD.md) | Product vision, users, scope, priorities, roadmap, risks |
-| [`docs/SPEC.md`](docs/SPEC.md) | Behavior requirements S-01..S-08 and acceptance criteria |
-| [`docs/TRD.md`](docs/TRD.md) | Technical requirements TR-01..TR-10, failure and crypto rules |
-| [`docs/SPEC-TASK.md`](docs/SPEC-TASK.md) | Phased task breakdown F0..F7 with gates |
-| [`docs/CORE-ARCH.md`](docs/CORE-ARCH.md) | Guard data plane, request lifecycle, failure modes |
-| [`docs/BACKEND-ARCH.md`](docs/BACKEND-ARCH.md) | Control plane components, API outline, config publication |
-| [`docs/DATABASE-DESIGN.md`](docs/DATABASE-DESIGN.md) | Logical schema, indexes, storage, backup and Postgres path |
-| [`docs/SECURITY.md`](docs/SECURITY.md) | Threat model, trust boundaries, crypto, key lifecycle |
-| [`docs/DESIGN-SYSTEM.md`](docs/DESIGN-SYSTEM.md) | UI direction, tokens, components, dashboard and challenge UX |
-| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Resolved defaults for TLS, auth, retention, API, failure, UX |
+These screenshots are captured by the browser E2E run and are not bundled as
+mockups. The mobile view is intentionally shown narrower than desktop.
+
+<p align="center">
+  <img src="assets/screenshots/dashboard-overview.png" alt="Dashboard overview" width="720">
+</p>
+<p align="center">
+  <img src="assets/screenshots/dashboard-domains.png" alt="Domain management" width="720">
+</p>
+<p align="center">
+  <img src="assets/screenshots/dashboard-dungeon.png" alt="Dynamic dungeon challenge prototype" width="720">
+</p>
+<p align="center">
+  <img src="assets/screenshots/dashboard-mobile.png" alt="Dashboard on mobile" width="260">
+</p>
 
 ## Build and run
 
-Requires Rust 1.85+ (builds with 1.100.1). Workspace crates:
-
-- `crates/lieshees-core` — validated snapshot, host canonicalization and
-  upstream URL rules.
-- `crates/lieshees-guard` — Rust HTTP(S) reverse proxy binary.
+Requires Rust and Node.js. From the repository root, build and test the Rust
+workspace:
 
 ```bash
+cargo build
 cargo test --workspace
-cargo run --release --bin lieshees-guard -- --config examples/guard.json
 ```
 
-`examples/guard.json` listens on `127.0.0.1:8080` (public proxy) and
-`127.0.0.1:9090` (health/metrics) and reads `examples/snapshot.json`, which
-routes `app.example.test` to `http://127.0.0.1:3000`. Adjust both files before
-use. A real upstream on port 3000 must be running; test the route with:
+### Dashboard and backend
+
+Install and build the Astro dashboard. The live backend example serves the
+result from `dashboard/dist` at `http://127.0.0.1:8081` (loopback HTTP, so its
+`secure_cookies: false` setting is for local development only).
 
 ```bash
-curl -i -H 'Host: app.example.test' http://127.0.0.1:8080/
-curl -s http://127.0.0.1:9090/health/ready
-curl -s http://127.0.0.1:9090/metrics
+cd dashboard
+npm install
+npm run build
+cd ..
 ```
 
-Guard capabilities in this slice:
+Create a private 32-byte master key, then create an admin. The password is read
+from one stdin line and must be at least 12 characters. The TOTP secret,
+otpauth URL and recovery codes are shown once; store them securely.
 
-- Exact allowlisted domain-to-upstream routing; unknown Host returns 421 and
-  never reaches an upstream.
-- Snapshot file validation on startup, atomic hot reload, expiry fail-closed.
-- Bounded request headers, body (buffered, default 1 MiB), concurrent requests
-  and connections; per-request upstream timeout; header read timeout.
-- Strips hop-by-hop headers and untrusted forwarding headers; preserves
-  streaming response bodies.
-- Inbound TLS termination with SNI allowlist (`tls` cert/key in config) and
-  verified TLS upstreams; TLS Host must match SNI, and duplicate Host or
-  conflicting absolute-form request authority is rejected.
-- Status listener: `/health/live`, `/health/ready`, `/metrics`.
-- Graceful shutdown on SIGINT/SIGTERM with a bounded drain.
-- Excluded for now: CONNECT, upgrades/WebSockets, streaming request bodies.
+```bash
+head -c 32 /dev/urandom > examples/backend-live.master.key
+chmod 600 examples/backend-live.master.key
+printf '%s\n' 'choose-a-long-admin-password' \
+  | cargo run --bin lieshees-backend -- create-admin \
+      --config examples/backend-live.json --username admin
+```
 
-## Resolved defaults (v0.2)
+Optionally create a bearer token for automation; the command prints the token
+once.
 
-Full detail and rationale in [`docs/DECISIONS.md`](docs/DECISIONS.md):
+```bash
+cargo run --bin lieshees-backend -- create-token \
+  --config examples/backend-live.json --username admin \
+  --name local-automation --expires-in-days 30
+```
 
-- Guard terminates TLS by default; unknown or ambiguous hosts fail closed.
-- Domain ownership is proven by DNS TXT at `_lieshees-verify.<host>` before
-  activation; no HTTP fetch or upstream-based proof.
-- Default failure mode is fail-closed; fail-open is explicit per public route.
-- Admin access: Argon2id, session cookie + CSRF, Bearer tokens, TOTP MFA.
-- Retention: events 7d, incidents 90d, audit 365d; daily SQLite backups.
-- API: `/api/v1`, JSON, cursor pagination, versioned errors, `X-Request-Id`.
-- Accessible challenge fallback uses the same server-side state model.
-- Performance targets are derived from a recorded Phase 1 baseline, not invented.
+Start the backend and open the dashboard. `examples/backend.json` is the
+non-dashboard backend configuration; `examples/backend-live.json` enables
+same-origin static serving.
 
-## Roadmap summary
+```bash
+cargo run --bin lieshees-backend -- serve --config examples/backend-live.json
+# http://127.0.0.1:8081
+```
 
-| Phase | Scope | Gate |
-|---|---|---|
-| 0 | Threat model, deployment/TLS design, benchmark plan, repo setup | Reviewed threat model and boundaries |
-| 1 | Rust proxy foundation and routing | Correct routing, documented failure behavior |
-| 2 | Backend, SQLite, admin auth, policy versions | Atomic publish/rollback, restore tested |
-| 3 | Detection, bounded telemetry, health | Labeled evaluation, monitor-only evidence |
-| 4 | Rate limits, blocks, exemptions, failure policy | Reversible staged rollout |
-| 5 | Dungeon challenge and accessible fallback | Accessibility and integrity verified |
-| 6 | Isolated decoy with budgets | Isolation and resource limits verified |
-| 7 | Astro dashboard, Postgres if needed, PQ evaluation, AI lab | Measured need and review |
+### Guard
 
-See [`docs/SPEC-TASK.md`](docs/SPEC-TASK.md) for the full task list.
+`examples/guard.json` is the reverse-proxy example. Review its bind addresses,
+TLS settings and snapshot path before running it; the referenced snapshot must
+contain the host and upstream you intend to test.
+
+```bash
+cargo run --bin lieshees-guard -- --config examples/guard.json
+```
+
+## Dynamic dungeon prototype
+
+The client-side challenge provides **Auto** plus eight algorithmic layouts:
+Braid, Rooms, Cavern, Pillars, Rings, Spiral, Lattice and Snake. Layouts are
+seeded and deterministic. Easy uses an 11×7 grid; Standard uses 15×9. The
+rune-gate twist, **New layout**, **Restart position**, and an accessible
+alternative are available in the UI. This is a visual/interaction prototype;
+the server does not verify challenge completion.
+
+Dungeon tests live at `dashboard/tests/dungeon.test.cjs` and can be run with:
+
+```bash
+cd dashboard
+node --test tests/dungeon.test.cjs
+```
+
+## Verification and known limits
+
+- Rust workspace coverage: `cargo test --workspace`.
+- Dungeon algorithm coverage: `node --test dashboard/tests/dungeon.test.cjs`.
+- Dashboard production build: `cd dashboard && npm run build`.
+- Browser E2E: `scripts/e2e_fullstack.py` (when present in the checkout).
+- The admin API binds to loopback in the example configuration and uses HTTP;
+  deploy behind a trusted TLS-terminating proxy for remote access.
+- Master-key rotation and multi-key migration are not implemented.
+- Event ingestion, active traffic controls, server-side challenge verification
+  and decoy environments are not implemented.
+- `docs/` contains local-only design material and is not included in this repo.
+- Screenshots are Chromium captures; no formal WCAG audit has been completed.
 
 ## Non-goals
 
-- Not a multipart protection that covers traffic outside Guard.
-- Not a replacement for application auth, authorization, validation or patching.
-- No attacking remote systems, extracting attacker data, or tool fingerprinting.
-- No "quantum-proof" guarantees; only verified, maintained standard stacks.
-- No hosted multi-tenant isolation claim in MVP.
-
-## Open items
-
-- License and distribution model (owner decision before public release).
-- Final palette after WCAG 2.2 AA audit of proposed design tokens.
-- Implementation has not started; Phase 0 tasks are unclaimed.
-
-## Contributing to docs
-
-Keep documents consistent with [`docs/DECISIONS.md`](docs/DECISIONS.md). When a
-TBD or open decision changes, update the decision log and every document it
-affects in the same change.
-
-## Control plane backend (`lieshees-backend`)
-
-`crates/lieshees-backend` is the Rust control plane (library + binary
-`lieshees-backend`). It manages admins, Argon2id/TOTP/recovery auth, API
-bearer tokens, domains with DNS TXT ownership verification, policy drafts,
-publish/rollback and the Guard snapshot file. It uses SQLite (WAL, foreign
-keys) with migrations through `PRAGMA user_version`, and encrypts stored TOTP
-secrets with AES-256-GCM using a master key kept outside the database.
-
-`examples/backend.json` listens on `127.0.0.1:8081`, writes
-`examples/backend.sqlite3`, and publishes the Guard snapshot to
-`examples/backend-snapshot.json`. Generate the master key first (32 raw bytes;
-base64 text decoding to 32 bytes is also accepted) and keep it private:
-
-```bash
-head -c 32 /dev/urandom > examples/backend.master.key
-chmod 600 examples/backend.master.key
-```
-
-Create an admin (password is read from one stdin line, minimum 12 characters;
-the TOTP secret, otpauth URL and recovery codes are printed once) and an API
-token for automation:
-
-```bash
-printf '%s\n' 'choose-a-long-admin-password' \
-  | cargo run --bin lieshees-backend -- create-admin --config examples/backend.json --username admin
-cargo run --bin lieshees-backend -- create-token --config examples/backend.json --username admin --name ci --expires-in-days 30
-```
-
-Run the API:
-
-```bash
-cargo run --bin lieshees-backend -- serve --config examples/backend.json
-curl -s http://127.0.0.1:8081/health/live
-curl -s http://127.0.0.1:8081/health/ready
-```
-
-Mutating endpoints accept either a browser session cookie plus `X-CSRF-Token`
-or `Authorization: Bearer <token>`. Point Guard's `snapshot_path` at the same
-file as the backend's `snapshot_path` (for example
-`examples/backend-snapshot.json`). After a domain's DNS TXT record at
-`_lieshees-verify.<host>` matches the token returned at creation and its
-policy is published, the backend atomically rewrites the snapshot with a
-fresh `expires_at`; Guard hot-reloads it and fails closed after the TTL if the
-backend stops refreshing.
-
-```bash
-curl -s -X POST http://127.0.0.1:8081/api/v1/domains \
-  -H 'Authorization: Bearer lsh_...' -H 'content-type: application/json' \
-  -d '{"hostname":"app.example.test","upstream":"http://127.0.0.1:3000"}'
-cargo test -p lieshees-backend
-```
-
-Backend tests cover config validation, crypto (Argon2id, AES-256-GCM TOTP
-encryption, recovery codes), snapshot writing, auth/CSRF/bearer/roles, rate
-limiting, domain verification (mock TXT resolver), policy lifecycle and
-rollback, audit rollback on injected audit failure, snapshot refresh/short
-TTL, pagination/errors, and an end-to-end run through `lieshees-guard`.
-
-### Optional same-origin dashboard and session/audit APIs
-
-Set `"static_dir": "dashboard/dist"` in the backend config to serve the built
-Astro dashboard from the same origin as the API (no CORS needed). When
-omitted, behavior is unchanged. `static_dir` must be an existing directory at
-startup. `GET /` serves `index.html`, static assets are served with their
-content type (no directory listing, path traversal rejected), unknown
-non-API routes get a plain 404, while unknown `/api/v1/*` and `/health/*`
-routes still return the JSON D-16 error envelope and never index.html.
-
-`examples/backend-live.json` is a loopback local-dev config with
-`secure_cookies: false` (cookie name `lieshees_admin`) and `static_dir`
-pointing at `dashboard/dist`. Build the dashboard first, create an admin and
-master key for that config, then run:
-
-```bash
-cd dashboard && npm run build && cd ..
-cargo run --bin lieshees-backend -- serve --config examples/backend-live.json
-curl -s http://127.0.0.1:8081/
-```
-
-Additional read endpoints:
-
-- `GET /api/v1/auth/session` (cookie session or bearer token) returns
-  `{ "user": {"id","username","role"}, "auth": "session"|"token",
-  "expires_at": <RFC3339|null> }`. It never returns CSRF tokens or secrets;
-  unauthenticated calls get the standard 401 error envelope.
-- `GET /api/v1/audit` (admin only, cookie or bearer) returns newest-first
-  `audit_logs` rows as `{ "items": [...], "next_cursor": ... }` with `limit`
-  (1..=200, default 50), `cursor`, and optional `action`, `actor_id`,
-  `outcome`, `target` filters. Each item has `id`, `actor_id`,
-  `actor_username`, `action`, `target`, `time`, `outcome`, `policy_version`
-  and parsed JSON `details` with no secrets.
+- Lieshees does not replace application authentication, authorization,
+  validation or patching.
+- The current prototype makes no hosted multi-tenant isolation claim.
+- There are no "quantum-proof" guarantees.
