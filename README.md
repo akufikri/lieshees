@@ -1,6 +1,7 @@
 # 🛡️ Lieshees
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+[![Docs: CC BY-SA 4.0](https://img.shields.io/badge/docs-CC--BY--SA--4.0-lightgrey.svg)](LICENSES/CC-BY-SA-4.0.txt)
 [![Release](https://img.shields.io/badge/release-v0.1.0-blue.svg)](https://github.com/akufikri/lieshees/releases/tag/v0.1.0)
 [![Rust workspace](https://img.shields.io/badge/Rust-workspace-orange.svg)](Cargo.toml)
 [![Next.js 16](https://img.shields.io/badge/Next.js-16-black.svg)](package.json)
@@ -282,7 +283,12 @@ technical constraints and open decisions rather than summarizing them away.
 
 ## License and third-party notices
 
-Project code is licensed under the [MIT License](LICENSE).
+Lieshees software is licensed under `AGPL-3.0-or-later`; see
+[`LICENSE`](LICENSE). Documentation is licensed under `CC-BY-SA-4.0`; see
+[`LICENSES/CC-BY-SA-4.0.txt`](LICENSES/CC-BY-SA-4.0.txt). See
+[`LICENSING.md`](LICENSING.md) for the component map, commercial-use summary
+and source/ShareAlike obligations. The previously published `v0.1.0` snapshot
+remains under the MIT License it was released with.
 
 Bundled third-party assets and dependency license pointers are documented in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Bundled asset license texts

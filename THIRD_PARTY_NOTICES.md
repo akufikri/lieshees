@@ -1,6 +1,9 @@
 # Third-party notices
 
-Lieshees is released under the MIT License; see [LICENSE](LICENSE).
+Lieshees software is released under `AGPL-3.0-or-later`; see [LICENSE](LICENSE).
+Documentation is released under `CC-BY-SA-4.0`; see
+[`LICENSES/CC-BY-SA-4.0.txt`](LICENSES/CC-BY-SA-4.0.txt) and
+[`LICENSING.md`](LICENSING.md).
 
 The repository bundles or depends on the following third-party components. Each
 component remains under its own license.
