@@ -1,80 +1,115 @@
 # 🛡️ Lieshees
 
-A self-hosted web defense and deception gateway. The Rust workspace contains
-`lieshees-core`, `lieshees-guard`, and `lieshees-backend`.
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v0.1.0-blue.svg)](https://github.com/akufikri/lieshees/releases/tag/v0.1.0)
+[![Rust workspace](https://img.shields.io/badge/Rust-workspace-orange.svg)](Cargo.toml)
+[![Next.js 16](https://img.shields.io/badge/Next.js-16-black.svg)](package.json)
+
+Lieshees is a self-hosted web defense and deception gateway. It combines a
+Rust control plane, a policy-driven Guard reverse proxy and a web dashboard for
+managing domains, upstreams, policies and operational visibility.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Launcher commands](#launcher-commands)
+- [Requirements](#requirements)
+- [Releases and versions](#releases-and-versions)
+- [Manual setup](#manual-setup)
+- [Architecture](#architecture)
+- [Backend API](#backend-api)
+- [Runtime files and security](#runtime-files-and-security)
+- [Verification](#verification)
+- [Current limits](#current-limits)
+- [License and third-party notices](#license-and-third-party-notices)
 
 ## Quick start
 
-Requires Rust, Node.js, pnpm and curl. From the repository root:
+From the repository root:
 
 ```bash
 ./lieshees.sh start
 ```
 
-The script builds missing binaries/dashboard files, initializes `~/.lieshees`
-(config, master key, SQLite and logs), creates the first admin account, and
-serves the dashboard at `http://127.0.0.1:8081`. On first run the admin password
-is printed and the TOTP secret/recovery codes are saved to
-`~/.lieshees/admin-bootstrap.txt` (keep private).
-
-- `./lieshees.sh dev` runs the backend plus Next.js dev server on `:3000`.
-- `./lieshees.sh guard` starts Guard after a policy snapshot exists.
-- `./lieshees.sh status`, `stop`, `logs [backend|dev|guard]`, and `build` manage the stack.
-- `LIESHEES_HOME` changes the runtime directory; `LIESHEES_PROFILE=release` uses release binaries; `LIESHEES_OPEN=1` opens the dashboard in a browser; `LIESHEES_ADMIN_USERNAME` and `LIESHEES_ADMIN_PASSWORD` override first-run admin defaults.
-
-## Current status
-
-**Implemented and usable:** admin authentication with Argon2id, TOTP and
-recovery codes; session cookies with CSRF protection; bearer tokens and logout;
-domain draft creation with DNS TXT verification, verification token reissue and
-upstream editing; policy drafts, publish and rollback; read-only Events,
-Incidents and Audit views; backend health endpoints and Guard metrics; backend
-views for traffic aggregates (`/api/v1/traffic`), login rate-limit status
-(`/api/v1/rate-limits`), decoy session inventory (`/api/v1/decoy`), storage and
-retention (`/api/v1/storage`), key/token metadata (`/api/v1/security`) and
-runtime configuration (`/api/v1/settings`). Policy publication currently
-documents `{"mode":"observe"}` only.
-
-**Frontend:** the repository root contains the rebuilt control-plane dashboard
-(Next.js 16, shadcn/Base UI, Tailwind CSS 4, TanStack Table). It is a static
-export that talks to the same-origin backend API and reads live data from every
-backend endpoint. Pages whose backend mutation APIs are not implemented stay
-read-only and say so in the UI.
-
-**Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
-decoy routing, active retention cleanup, master-key rotation and server-side
-challenge verification. Backup automation, PostgreSQL, post-quantum
-cryptography and AI detection are not implemented.
-
-## Architecture at a glance
+On first run the script builds missing Rust binaries/dashboard files, creates
+the runtime directory `~/.lieshees` (override with `LIESHEES_HOME`), generates
+the master key and SQLite database, creates the first admin account, and serves
+the dashboard at:
 
 ```text
-Client -> Guard ingress/TLS -> host validation -> policy snapshot -> signals
-       -> decision -> upstream OR challenge OR short block OR isolated decoy
-       -> bounded event queue -> background writer -> storage
-
-Admin/API client -> Rust backend API -> SQLite
-                       backend publishes snapshot -> Guard
+http://127.0.0.1:8081
 ```
 
-- **Core:** shared host, snapshot and upstream validation.
-- **Guard:** Rust HTTP(S) reverse proxy; routes against a validated immutable
-  snapshot rather than querying the database per request.
-- **Backend:** Rust control plane with SQLite storage, admin API, auth,
-  domains, policies, audit and snapshot publication.
+The admin password is printed once; the TOTP secret and recovery codes are
+saved to `~/.lieshees/admin-bootstrap.txt` with mode `600`. Keep that file
+private.
 
-## Build and run
+## Launcher commands
 
-Requires Rust and pnpm (for the dashboard). From the repository root, build
-and test the workspace:
+| Command | What it does |
+| --- | --- |
+| `./lieshees.sh start` | Build if needed, initialize runtime/admin, start backend + dashboard on `:8081` |
+| `./lieshees.sh dev` | Start backend plus Next.js dev server on `:3000` |
+| `./lieshees.sh guard` | Start Guard after a policy snapshot has been published |
+| `./lieshees.sh build` | Build Rust binaries and the dashboard static export (`out/`) |
+| `./lieshees.sh status` | Show backend, dev server and Guard status |
+| `./lieshees.sh logs [backend\|dev\|guard]` | Follow logs from the runtime directory |
+| `./lieshees.sh stop` | Stop processes started by the script |
+
+Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding.
+The launcher defaults can be changed with environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LIESHEES_HOME` | `~/.lieshees` | Runtime directory for config, DB, keys and logs |
+| `LIESHEES_PORT` | `8081` | Backend API and static dashboard port |
+| `LIESHEES_DEV_PORT` | `3000` | Next.js dev server port |
+| `LIESHEES_GUARD_PORT` | `8080` | Guard proxy port |
+| `LIESHEES_GUARD_STATUS_PORT` | `9090` | Guard status/health port |
+| `LIESHEES_ADMIN_USERNAME` | `admin` | First-run admin username |
+| `LIESHEES_ADMIN_PASSWORD` | random | First-run admin password (minimum 12 characters) |
+| `LIESHEES_PROFILE` | `debug` | Use `release` to build/use release binaries |
+| `LIESHEES_OPEN` | `0` | Set to `1` to open the dashboard URL after start/dev |
+
+## Requirements
+
+- Rust stable toolchain with `cargo` (<https://rustup.rs>)
+- Node.js and pnpm 11.0.3 (`corepack enable` or install pnpm directly)
+- `curl`
+- Bash (the launcher targets macOS and Linux shells)
+
+The dashboard uses Next.js 16.5.3, shadcn/Base UI, Tailwind CSS 4, TanStack Table
+v8, react-hook-form and zod. The Rust workspace uses SQLite through bundled
+`rusqlite`, Axum and Hyper/Rustls.
+
+## Releases and versions
+
+Tagged releases are published on
+[GitHub Releases](https://github.com/akufikri/lieshees/releases). The current
+version is **v0.1.0**; release notes and the change history are in
+[`CHANGELOG.md`](CHANGELOG.md).
+
+This is a source release. Build local release binaries with:
+
+```bash
+LIESHEES_PROFILE=release ./lieshees.sh build
+LIESHEES_PROFILE=release ./lieshees.sh start
+```
+
+## Manual setup
+
+The launcher automates these steps, but each component can be run directly from
+the repository root.
+
+### Rust workspace
 
 ```bash
 cargo build
 cargo test --workspace
 ```
 
-Create a private 32-byte master key, then create an admin. The password is read
-from one stdin line and must be at least 12 characters. The TOTP secret,
+Create a private 32-byte master key, then create the first admin. The password
+is read from one stdin line and must be at least 12 characters. TOTP secret,
 otpauth URL and recovery codes are shown once; store them securely.
 
 ```bash
@@ -85,8 +120,7 @@ printf '%s\n' 'choose-a-long-admin-password' \
       --config examples/backend-live.json --username admin
 ```
 
-Optionally create a bearer token for automation; the command prints the token
-once.
+Optionally create a bearer token for automation:
 
 ```bash
 cargo run --bin lieshees-backend -- create-token \
@@ -95,7 +129,7 @@ cargo run --bin lieshees-backend -- create-token \
 ```
 
 Start the backend API. `examples/backend-live.json` binds to loopback HTTP and
-disables secure cookies for local development only.
+disables secure cookies for local development only:
 
 ```bash
 cargo run --bin lieshees-backend -- serve --config examples/backend-live.json
@@ -105,8 +139,8 @@ cargo run --bin lieshees-backend -- serve --config examples/backend-live.json
 ### Guard
 
 `examples/guard.json` is the reverse-proxy example. Review its bind addresses,
-TLS settings and snapshot path before running it; the referenced snapshot must
-contain the host and upstream you intend to test.
+TLS settings and snapshot path before running it. The referenced snapshot must
+be valid, unexpired and contain the host and upstream you intend to test:
 
 ```bash
 cargo run --bin lieshees-guard -- --config examples/guard.json
@@ -123,25 +157,42 @@ pnpm dev    # http://localhost:3000; proxies /api and /health to 127.0.0.1:8081
 pnpm build  # static export into out/
 ```
 
-After building the dashboard, add `"static_dir": "out"` to your backend config
-(the directory must exist) to serve it on `http://127.0.0.1:8081` from the same
-origin as the API. Use `pnpm dev` for the development server when the backend
-is running on port `8081`.
+After building, add `"static_dir": "out"` to your backend config (the directory
+must exist) to serve the dashboard from the same origin as the API on
+`http://127.0.0.1:8081`. Use `LIESHEES_PORT`/a custom backend port only with the
+static build; the Next dev proxy targets `127.0.0.1:8081`.
 
-Dashboard code layout: `src/app/(dashboard)/` route pages,
-`src/components/` shell and UI, `src/lib/` API client, schemas and types,
-`src/hooks/use-api.ts` data hooks, and `src/components/ui/` shadcn components.
+Dashboard layout: `src/app/(dashboard)/` route pages, `src/components/` shell
+and UI, `src/lib/` API client/schemas/types, `src/hooks/use-api.ts` data hooks,
+and `src/components/ui/` shadcn components.
+
+## Architecture
+
+```text
+Client -> Guard ingress/TLS -> host validation -> policy snapshot -> signals
+       -> decision -> upstream OR challenge OR short block OR isolated decoy
+       -> bounded event queue -> background writer -> storage
+
+Admin/API client -> Rust backend API -> SQLite
+                       backend publishes snapshot -> Guard
+```
+
+- **Core:** shared host, snapshot and upstream validation.
+- **Guard:** Rust HTTP(S) reverse proxy; routes against a validated immutable
+  snapshot rather than querying the database per request.
+- **Backend:** Rust control plane with SQLite storage, admin API, auth,
+  domains, policies, audit and snapshot publication.
+- **Dashboard:** Next.js static export for domain/policy management and
+  read-only operational views.
 
 ## Backend API
 
 - Authentication: `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`,
   `GET /api/v1/auth/session`
 - Domains: `GET, POST /api/v1/domains`, `GET, PATCH /api/v1/domains/{id}`,
-  `POST /api/v1/domains/{id}/verification`,
-  `POST /api/v1/domains/{id}/verify`
+  `POST /api/v1/domains/{id}/verification`, `POST /api/v1/domains/{id}/verify`
 - Policies: `GET, POST /api/v1/policies`, `GET /api/v1/policies/{id}`,
-  `POST /api/v1/policies/{id}/publish`,
-  `POST /api/v1/policies/{id}/rollback`
+  `POST /api/v1/policies/{id}/publish`, `POST /api/v1/policies/{id}/rollback`
 - Operations: `GET /api/v1/events`, `/api/v1/incidents`, `/api/v1/metrics`,
   `/api/v1/audit`, `/api/v1/traffic`, `/api/v1/rate-limits`,
   `/api/v1/decoy`, `/api/v1/storage`, `/api/v1/security`, `/api/v1/settings`
@@ -151,24 +202,69 @@ Dashboard code layout: `src/app/(dashboard)/` route pages,
 Admin mutations require the session cookie plus `X-CSRF-Token`; bearer tokens
 work for authorized reads and mutations without CSRF.
 
-## Verification and known limits
+Domain verification requires a DNS TXT record at `_lieshees-verify.<hostname>`
+containing the one-time token. Tokens expire after 24 hours and can be
+regenerated for pending domains. Publishing a policy for a verified domain
+marks it active and writes a Guard snapshot.
 
-- Rust workspace: `cargo test --workspace`.
-- Dashboard: `pnpm exec next typegen && pnpm exec tsc --noEmit && pnpm run lint
-  && pnpm run build`.
-- The admin API binds to loopback in the example configuration and uses HTTP;
-  deploy behind a trusted TLS-terminating proxy for remote access.
-- Master-key rotation and multi-key migration are not implemented.
-- Event ingestion, active traffic throttling, server-side challenge
-  verification, decoy routing and retention cleanup are not implemented.
-- Domain verification requires a DNS TXT record at
-  `_lieshees-verify.<hostname>` with the one-time token value. Tokens expire
-  after 24 hours and can be regenerated for pending domains.
-- `docs/` contains local-only design material and is not included in this repo.
+## Runtime files and security
 
-## Non-goals
+The launcher stores runtime state outside the repository in
+`$LIESHEES_HOME` (`~/.lieshees` by default):
 
-- Lieshees does not replace application authentication, authorization,
-  validation or patching.
-- The current prototype makes no hosted multi-tenant isolation claim.
-- There are no "quantum-proof" guarantees.
+- `config.json` - backend configuration
+- `master.key` - 32-byte master key, mode `600`
+- `lieshees.sqlite3` - control-plane database
+- `snapshot.json` - published Guard snapshot
+- `admin-bootstrap.txt` - first-run admin password, TOTP secret and recovery codes
+- `backend.log`, `dev.log`, `guard.log` and matching `.pid` files
+
+Local configs bind to loopback and set `secure_cookies: false` for local HTTP
+only. Do not expose the control plane directly to the internet; place it behind
+a trusted TLS-terminating proxy with secure cookies and restricted access.
+`docs/*` is local-only design material and is not part of the published repo.
+
+## Verification
+
+```bash
+cargo test --workspace
+pnpm exec next typegen && pnpm exec tsc --noEmit && pnpm run lint && pnpm run build
+bash -n lieshees.sh
+```
+
+Quick health checks:
+
+```bash
+curl http://127.0.0.1:8081/health/ready
+curl http://127.0.0.1:8081/
+```
+
+## Current limits
+
+**Implemented and usable:** admin authentication with Argon2id, TOTP and
+recovery codes; session cookies with CSRF protection; bearer tokens and logout;
+domain draft creation with DNS TXT verification, token reissue and upstream
+editing; policy drafts, publish and rollback; read-only Events, Incidents,
+Audit, Traffic, rate-limit, decoy, storage, security and settings views;
+backend health endpoints and Guard metrics; summary alias for metrics.
+
+**Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
+decoy routing, active retention cleanup, master-key rotation, server-side
+challenge verification, backup automation, PostgreSQL, post-quantum
+cryptography and AI detection. Policy publication currently documents
+`{"mode":"observe"}` only. Pages whose backend mutation APIs are not implemented
+stay read-only and say so in the UI.
+
+**Non-goals:** Lieshees does not replace application authentication,
+authorization, validation or patching; the current prototype makes no hosted
+multi-tenant isolation claim; and there are no "quantum-proof" guarantees.
+
+## License and third-party notices
+
+Project code is licensed under the [MIT License](LICENSE).
+
+Bundled third-party assets and dependency license pointers are documented in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Bundled asset license texts
+are in [`src/app/fonts/DM-LICENSE`](src/app/fonts/DM-LICENSE) (DM Sans, SIL OFL
+1.1) and [`src/app/fonts/LUCIDE-LICENSE`](src/app/fonts/LUCIDE-LICENSE)
+(Lucide, ISC).

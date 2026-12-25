@@ -5,6 +5,8 @@ members = ["crates/lieshees-core", "crates/lieshees-guard", "crates/lieshees-bac
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/akufikri/lieshees"
 
 [workspace.dependencies]
 bytes = "1"

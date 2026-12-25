@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to Lieshees are documented here.
+
+## [0.1.0] - 2026-12-26
+
+Initial public release.
+
+### Added
+
+- Rust workspace with `lieshees-core`, `lieshees-guard` and `lieshees-backend`.
+- Backend control plane with Argon2id admin authentication, TOTP, single-use
+  recovery codes, session cookies with CSRF protection and bearer tokens.
+- Domain management with DNS TXT verification (`_lieshees-verify.<hostname>`),
+  token reissue and upstream origin editing.
+- Policy drafts, publishing and rollback with validated immutable snapshots for
+  Guard.
+- Read-only backend views for events, incidents, audit logs, traffic aggregates,
+  login rate limits, decoy sessions, storage/retention, security metadata and
+  runtime settings.
+- Root-level Next.js 16 control-plane dashboard using shadcn/Base UI, Tailwind
+  CSS 4 and TanStack Table; static export served by the backend.
+- `/api/v1/summary` alias for `/api/v1/metrics`, used by the dashboard to avoid
+  browser-extension blocking of `/api/v1/metrics`.
+- `lieshees.sh` launcher for building, initializing runtime/admin credentials,
+  starting the dashboard/API, dev mode, Guard, status, logs and stop.
+- MIT license, third-party notices and project documentation.
+
+### Known limits
+
+- Guard traffic throttling, telemetry ingestion, decoy routing, active
+  retention cleanup, master-key rotation and server-side challenge verification
+  are not implemented yet.
+- Policy publication currently documents `{"mode":"observe"}` only.
+- PostgreSQL, backup automation, post-quantum cryptography and AI detection are
+  not implemented.

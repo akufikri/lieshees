@@ -2,6 +2,12 @@
   "name": "dashboard",
   "version": "0.1.0",
   "private": true,
+  "description": "Lieshees control-plane dashboard",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/akufikri/lieshees.git"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
