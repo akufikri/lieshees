@@ -1,2 +1,19 @@
 docs/*
+
+# Rust build output
 /target/
+
+# Python caches
+__pycache__/
+*.py[cod]
+
+# Local/generated secrets and runtime data
+*.master.key
+*.key
+*.pem
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+*.log

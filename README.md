@@ -43,20 +43,24 @@ Admin browser -> same-origin Astro dashboard -> Rust backend API -> SQLite
 
 ## Screenshots
 
-These screenshots are captured by the browser E2E run and are not bundled as
-mockups. The mobile view is intentionally shown narrower than desktop.
+Captured from the live browser E2E run. Desktop captures are 1440×900; the
+mobile capture is 390×844.
 
 <p align="center">
-  <img src="assets/screenshots/dashboard-overview.png" alt="Dashboard overview" width="720">
+  <img src="assets/screenshots/dashboard-overview.png" alt="Live dashboard Overview and health (1440×900)" width="720">
+  <br><em>Live dashboard Overview and health</em>
 </p>
 <p align="center">
-  <img src="assets/screenshots/dashboard-domains.png" alt="Domain management" width="720">
+  <img src="assets/screenshots/dashboard-domains.png" alt="Live Domains page after upstream edit (1440×900)" width="720">
+  <br><em>Live Domains page after upstream edit</em>
 </p>
 <p align="center">
-  <img src="assets/screenshots/dashboard-dungeon.png" alt="Dynamic dungeon challenge prototype" width="720">
+  <img src="assets/screenshots/dashboard-dungeon.png" alt="Dungeon challenge Standard rune-gate preview (1440×900)" width="720">
+  <br><em>Dungeon challenge Standard rune-gate preview</em>
 </p>
 <p align="center">
-  <img src="assets/screenshots/dashboard-mobile.png" alt="Dashboard on mobile" width="260">
+  <img src="assets/screenshots/dashboard-mobile.png" alt="Dashboard mobile view (390×844)" width="260">
+  <br><em>Dashboard mobile view</em>
 </p>
 
 ## Build and run
@@ -138,12 +142,63 @@ cd dashboard
 node --test tests/dungeon.test.cjs
 ```
 
+## Embed the dungeon challenge (captcha-style)
+
+Serve `dashboard/public/assets/embed/lieshees-dungeon.js` from the Lieshees
+backend and add a widget container wherever the challenge should appear:
+
+```html
+<div data-lieshees-dungeon data-difficulty="Standard" data-variant="auto"
+     data-challenge-id="optional-id" data-name="lieshees_challenge"
+     data-callback="onLiesheesDungeon"></div>
+<script src="https://YOUR-LIESHEES-HOST/assets/embed/lieshees-dungeon.js" async></script>
+```
+
+The Shadow DOM isolates widget styles, and the script auto-mounts
+`[data-lieshees-dungeon]`. The public API is
+`window.LiesheesDungeonWidget.mount(el)` / `reset(el)`. It dispatches
+`lieshees:dungeon-complete`, `lieshees:dungeon-reset`,
+`lieshees:dungeon-alternative` and `lieshees:dungeon-error`; an optional global
+callback can receive completion details. Completion also writes a hidden input
+whose value is a base64url-encoded JSON proof. The widget supports the dynamic
+eight variants and rune-gate twist, plus an accessible fallback event.
+
+The proof includes `client_proof_only: true`: it demonstrates client-side
+rendering and completion only, **not a server-verified captcha token**. Server
+challenge issuance/validation and Guard enforcement remain future work. A full
+example is in `dashboard/public/embed-example.html`.
+
+## Anti-AI / anti-automation posture
+
+There is no absolute guarantee that a human-visible puzzle is unreadable or
+unsolvable by AI. The local-only `docs/CHALLENGE-HARDENING.md` research informs
+the direction below; the document is not tracked in git.
+
+- Make the server authoritative: use a CSPRNG seed and state, and never expose
+  the seed, map, answer or proof in the DOM or client.
+- Validate one-step moves through an API, with atomic single-use state,
+  TTL/session binding and a short-lived verification token enforced by Guard.
+- Treat canvas, isolated rendering and opaque IDs as speed bumps, not security
+  boundaries.
+- Combine with behavioral/risk signals (pointer, keyboard, timing and
+  automation indicators) under explicit privacy limits.
+- Consider WebAuthn or device attestation later; keep the accessible fallback
+  at lower assurance with risk limits.
+
+The current client generator remains an algorithmic, dynamic prototype. Server
+verification and a hardened anti-AI implementation are **not built yet**.
+
 ## Verification and known limits
 
-- Rust workspace coverage: `cargo test --workspace`.
-- Dungeon algorithm coverage: `node --test dashboard/tests/dungeon.test.cjs`.
+- Full browser E2E: `python3 scripts/e2e_fullstack.py` covers recovery-code
+  login, live Domains upstream edit, SQLite → snapshot → Guard → upstream B,
+  unknown Host 421, policies, audit and health, and writes the screenshots.
+- Embed widget: `python3.11 dashboard/tests/embed_widget_verify.py` (204 checks).
+  Playwright requires Python 3.11; the E2E script also supports a system Edge
+  fallback when its normal browser path is unavailable.
+- Dungeon algorithms: `node --test dashboard/tests/dungeon.test.cjs` (7 tests).
 - Dashboard production build: `cd dashboard && npm run build`.
-- Browser E2E: `scripts/e2e_fullstack.py` (when present in the checkout).
+- Rust workspace: `cargo test --workspace`.
 - The admin API binds to loopback in the example configuration and uses HTTP;
   deploy behind a trusted TLS-terminating proxy for remote access.
 - Master-key rotation and multi-key migration are not implemented.
