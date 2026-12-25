@@ -224,6 +224,8 @@ Local configs bind to loopback and set `secure_cookies: false` for local HTTP
 only. Do not expose the control plane directly to the internet; place it behind
 a trusted TLS-terminating proxy with secure cookies and restricted access.
 `docs/*` is local-only design material and is not part of the published repo.
+See [`SECURITY.md`](SECURITY.md) for supported versions and private
+vulnerability reporting.
 
 ## Verification
 
