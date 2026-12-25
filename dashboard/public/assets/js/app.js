@@ -943,7 +943,7 @@ function chart() {
   );
   return box(
     "Traffic overview",
-    `<div class="legend">${["Normal", "Needs review", "Blocked"].map((n, i) => `<span><i style="background:${colors[i]}"></i>${n}</span>`).join("")}</div><small class="units">Left axis · Normal &nbsp; / &nbsp; Right axis · Review and blocked</small><div class="plot" tabindex="0" role="img" aria-label="Sample request volume. Use left or right arrow for values." onkeydown="chartKey(event)" onpointermove="inspectChart(event)" onpointerleave="hideTip()" onblur="hideTip()">
+    `<p class="sample-note">Sample chart · illustrative fixed snapshot, not live traffic.</p><div class="legend">${["Normal", "Needs review", "Blocked"].map((n, i) => `<span><i style="background:${colors[i]}"></i>${n}</span>`).join("")}</div><small class="units">Left axis · Normal &nbsp; / &nbsp; Right axis · Review and blocked</small><div class="plot" tabindex="0" role="img" aria-label="Sample request volume. Use left or right arrow for values." onkeydown="chartKey(event)" onpointermove="inspectChart(event)" onpointerleave="hideTip()" onblur="hideTip()">
 ${[100, 75, 50, 25, 0].map((v) => `<div class="gridline" style="bottom:${v}%"><small>${v ? +(v * scale).toFixed(2) + "k" : 0}</small><small class="rhs">${count((v * right) / 100)}</small></div>`).join("")}
 <svg viewBox="0 0 800 100" preserveAspectRatio="none"><defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#79cca1" stop-opacity=".45"/><stop offset="1" stop-color="#79cca1" stop-opacity=".04"/></linearGradient></defs><path d="${paths[0]} L800 100H0Z" fill="url(#area)"/>${paths.map((p, i) => `<path d="${p}" fill="none" stroke="${colors[i]}" stroke-width="${i ? 1.7 : 2.3}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
 <div class="axis">${labels.map((s) => "<small>" + s + "</small>").join("")}</div><div id="tip" role="status" hidden></div></div>`,
@@ -1536,26 +1536,109 @@ function requestDetail(i) {
     true,
   );
 }
+function liveListView(key, title, rows, filterDefs, headers, rowFn, emptyText, topHtml = "") {
+  const s = liveState[key];
+  if (!s.loaded && s.loading) {
+    view(topHtml + box(title, loadingBox(title.toLowerCase())));
+    return;
+  }
+  if (!s.loaded && s.error) {
+    view(topHtml + box(title, errorBox(s.error, key, "Could not load " + title.toLowerCase())));
+    return;
+  }
+  const filterHtml = Object.entries(filterDefs)
+    .map(
+      ([k, [label, vals]]) =>
+        `<select aria-label="${label}" onchange="filterBy('${k}',this.value)"><option value="">All ${esc(label)}</option>${vals
+          .map(
+            (v) =>
+              `<option value="${esc(v)}" ${filters[k] === v ? "selected" : ""}>${esc(v)}</option>`,
+          )
+          .join("")}</select>`,
+    )
+    .join("");
+  view(
+    topHtml +
+      box(
+        title,
+        (s.error && s.items.length ? inlineError(s.error, key) : "") +
+          `<div class="filters"><input type="search" aria-label="Search records" placeholder="Search…" value="${esc(filters.q || "")}" oninput="filterBy('q',this.value)">${filterHtml}${button("Reset", "filters={};limit=10;draw()", "", "link")}</div><div id="results" aria-live="polite"></div>`,
+      ),
+  );
+  const renderResults = () => {
+    const list = filtered(rows);
+    const listHtml = list.length
+      ? table(headers, list.map((x) => [rowFn(x)]))
+      : emptyBox(
+          s.items.length
+            ? "No records match the current filters."
+            : emptyText,
+        );
+    const footer =
+      row(
+        info(`${list.length} shown of ${s.items.length} loaded records`),
+        s.next
+          ? s.loadingMore
+            ? button("Loading…", "", "", "btn")
+            : button("Load more", `loadMoreLive(${arg(key)})`)
+          : "",
+      ) + (s.errorMore ? inlineError(s.errorMore, key) : "");
+    $("#results").innerHTML = listHtml + footer;
+  };
+  refreshList = renderResults;
+  renderResults();
+}
 function eventsPage() {
-  list("Event samples", events.filter(inScope), eventFilters, (rows) =>
-    table(
-      ["Event ID", "Observed", "Domain", "Severity", "Rule", "Action", ""],
-      rows.map((x) => {
-        const fn = "eventDetail(" + events.indexOf(x) + ")";
-        return [
-          [
-            mono(x.id),
-            age(x.age),
-            mono(x.domain),
-            tag(x.risk),
-            x.rule,
-            tag(x.action),
-            single("chevron-right", fn, "Review " + x.id),
-          ],
-          fn,
-        ];
-      }),
+  ensureDeps();
+  const s = liveState.events;
+  const scoped = (s.items || []).filter(
+    (x) => scope === all || domainHost(x.domain_id) === scope,
+  );
+  const actionsList = [...new Set(scoped.map((x) => x.action).filter((v) => v != null))].sort();
+  liveListView(
+    "events",
+    "Live security events",
+    scoped,
+    { action: ["Action", actionsList] },
+    ["Event ID", "Time", "Domain", "Risk", "Rule IDs", "Action", "Incident", "Details"],
+    (x) => [
+      mono(x.id || "—"),
+      fmtTime(x.occurred_at),
+      mono(domainHost(x.domain_id)),
+      x.risk == null ? "—" : esc(String(x.risk)),
+      esc(fmtList(x.rule_ids)),
+      x.action ? tag(x.action) : "—",
+      x.incident_id ? mono(x.incident_id) : "—",
+      button("Details", liveEventDetailInline(x.id), "eye", "link"),
+    ],
+    "No security events have been recorded yet. Events appear here once the gateway has processed traffic for a verified domain.",
+    notice(
+      "Live events are read-only in this dashboard. Use the Details button for the full event record and metadata.",
     ),
+  );
+}
+function liveEventDetail(id) {
+  const x = liveState.events.items.find((e) => String(e.id) === String(id));
+  if (!x) {
+    toast("Event not found in the loaded list");
+    return;
+  }
+  modal(
+    "Event " + (x.id || ""),
+    pairs([
+      ["Event ID", mono(x.id || "—")],
+      ["Occurred", fmtTime(x.occurred_at)],
+      ["Domain", mono(domainHost(x.domain_id))],
+      ["Action", x.action ? tag(x.action) : "—"],
+      ["Risk", x.risk == null ? "—" : esc(String(x.risk))],
+      ["Rule IDs", esc(fmtList(x.rule_ids))],
+      ["Incident ID", x.incident_id ? mono(x.incident_id) : "—"],
+    ]) +
+      "<h3>Metadata</h3>" +
+      `<pre class="json-block">${esc(prettyJson(x.metadata))}</pre>` +
+      info("Read-only event record from the live backend."),
+    true,
+    "Live backend · Read-only",
   );
 }
 function eventDetail(i) {
@@ -1581,31 +1664,52 @@ function eventDetail(i) {
     true,
   );
 }
-function incidentTable(xs) {
-  return table(
-    ["Incident", "Domain", "Risk", "Observed", "Status", "Action"],
-    xs.map((x) => {
-      const fn = "incident(" + x.id + ")";
-      return [
-        [
-          `<strong>${x.title}</strong>`,
-          mono(x.domain),
-          tag(x.risk),
-          age(x.age),
-          tag(x.status),
-          button("Review", fn, "", "link"),
-        ],
-        fn,
-      ];
-    }),
+function incidentPage() {
+  ensureDeps();
+  const s = liveState.incidents;
+  const scoped = (s.items || []).filter(
+    (x) => scope === all || domainHost(x.domain_id) === scope,
+  );
+  const statusList = [...new Set(scoped.map((x) => x.status).filter((v) => v != null))].sort();
+  liveListView(
+    "incidents",
+    "Live incident queue",
+    scoped,
+    { status: ["Status", statusList] },
+    ["Incident", "ID", "Domain", "Status", "Opened", "Confidence", "Action"],
+    (x) => [
+      `<strong>${esc(x.summary || x.id || "Incident")}</strong>`,
+      mono(x.id || "—"),
+      mono(domainHost(x.domain_id)),
+      tag(x.status || "—"),
+      fmtTime(x.opened_at),
+      x.confidence == null ? "—" : esc(String(x.confidence)),
+      button("Review", liveIncidentDetailInline(x.id), "arrow-up-right", "link"),
+    ],
+    "No incidents have been recorded yet.",
+    notice(
+      "Live incidents are read-only in this dashboard. Review endpoints are not exposed by the backend yet.",
+    ),
   );
 }
-function incidentPage() {
-  list(
-    "Incident queue",
-    incidents.filter(inScope),
-    { status: ["statuses", statuses], risk: ["severities", risks] },
-    incidentTable,
+function liveIncidentDetail(id) {
+  const x = liveState.incidents.items.find((i) => String(i.id) === String(id));
+  if (!x) {
+    toast("Incident not found in the loaded list");
+    return;
+  }
+  modal(
+    "Incident " + (x.id || ""),
+    pairs([
+      ["Incident ID", mono(x.id || "—")],
+      ["Summary", esc(x.summary || "—")],
+      ["Domain", mono(domainHost(x.domain_id))],
+      ["Status", tag(x.status || "—")],
+      ["Opened", fmtTime(x.opened_at)],
+      ["Confidence", x.confidence == null ? "—" : esc(String(x.confidence))],
+    ]) + info("Read-only incident record from the live backend."),
+    true,
+    "Live backend · Read-only",
   );
 }
 function incident(i) {
@@ -1666,163 +1770,224 @@ const defensive = [
   "Temporary block",
   "Route to decoy",
 ];
-const policies = domains.map((d, i) => ({
-  name: d.policy,
-  domain: d.name,
-  mode: d.mode,
-  status: "Published",
-  version: 12,
-  updated: "2 days ago",
-  threshold: 70,
-  rule: rules[4],
-  action: i === 3 ? "Observe" : "Challenge",
-  failure: "Use validated policy",
-  notes: "",
-}));
-policies.push(
-  { ...policies[0], status: "Archived", version: 11, threshold: 65 },
-  {
-    ...policies[0],
-    version: 13,
-    status: "Draft",
-    threshold: 80,
-    updated: "8 min ago",
-  },
-);
 const warning = () =>
   notice(
     "Changes can affect legitimate visitors. Review and test policies before publishing.",
   );
+function policyStateLabel(p) {
+  const st = String(p?.state || "");
+  return st ? st.charAt(0).toUpperCase() + st.slice(1) : "—";
+}
+function eligibleDomains() {
+  return liveDomains().filter(
+    (d) => d.verification_state === "verified" || d.status === "active",
+  );
+}
+function policyViewInline(id) {
+  return `viewPolicy(${arg(id)})`;
+}
+function policyActionInline(id, action) {
+  return `policyAction(${arg(id)},${arg(action)})`;
+}
 function policyPage() {
-  list(
-    "Policy versions",
-    policies.filter((p) => selected(p.domain)),
-    { status: ["statuses", ["Draft", "Published", "Archived"]] },
-    (rows) =>
-      table(
-        ["Policy", "Version", "Domain", "Status", "Updated", "Actions"],
-        rows.map((p) => {
-          const i = policies.indexOf(p);
-          return [
-            [
-              esc(p.name),
-              mono("v" + p.version),
-              mono(p.domain),
-              tag(p.status),
-              p.updated,
-              `<div class="flex gap-3">${button(p.status === "Draft" ? "Edit draft" : "New draft", "policyForm(" + i + ")", "", "link")}${button(p.status === "Archived" ? "Rollback" : p.status === "Draft" ? "Review changes" : "Details", "compare(" + i + ")", "", "link")}</div>`,
-            ],
-          ];
-        }),
-      ),
+  ensureDeps();
+  const s = liveState.policies;
+  const scoped = (s.items || []).filter(
+    (p) => scope === all || domainHost(p.domain_id) === scope,
+  );
+  const states = [...new Set(scoped.map((p) => p.state).filter(Boolean))].sort();
+  liveListView(
+    "policies",
+    "Live policy versions",
+    scoped,
+    { state: ["State", states] },
+    ["Domain", "Version", "State", "Document", "Created by", "Updated", "Published", "Actions"],
+    (p) => [
+      mono(domainHost(p.domain_id)),
+      mono("v" + (p.version ?? "—")),
+      tag(policyStateLabel(p)),
+      `<code>${esc(JSON.stringify(p.document ?? null))}</code>`,
+      p.created_by ? mono(p.created_by) : "—",
+      fmtTime(p.updated_at),
+      p.published_at ? fmtTime(p.published_at) : "—",
+      `<div class="row-actions">${button("Details", policyViewInline(p.id), "eye", "link")}${
+        p.state === "draft"
+          ? button("Publish", policyActionInline(p.id, "publish"), "check", "link")
+          : ""
+      }${
+        p.state === "superseded"
+          ? button("Rollback", policyActionInline(p.id, "rollback"), "history", "link")
+          : ""
+      }</div>`,
+    ],
+    "No policies yet. Verify a domain, then create a policy draft.",
     warning(),
   );
 }
-function policyForm(i = -1) {
-  const p = policies[i] || {
-    ...policies[0],
-    name: "",
-    domain: scope === all ? names()[0] : scope,
-  };
-  modal(
-    "Policy editor",
-    form(
-      field("name", "Policy name", p.name) +
-        domainPick(p.domain) +
-        pick("mode", "Protection mode", modes, p.mode) +
-        pick("rule", "Rule list", rules.slice(1), p.rule) +
-        num("threshold", "Risk threshold (0–100)", p.threshold, 0, 100) +
-        pick("action", "Defensive action", defensive, p.action) +
-        pick(
-          "failure",
-          "Failure behavior",
-          ["Use validated policy", "Observe only"],
-          p.failure,
-        ) +
-        field("notes", "Notes", p.notes, "text", 'maxlength="250"') +
-        warning(),
-      "Save draft",
-    ),
-    true,
-  );
-  bind((v) => {
-    const d = {
-      ...v,
-      status: "Draft",
-      version: version + 1,
-      updated: "Just now",
-    };
-    if (p.status === "Draft") Object.assign(p, d);
-    else policies.unshift(d);
-    scope = v.domain;
-    filters = {};
-    done("Policy draft saved", v.name);
-  });
-}
-function compare(i) {
-  const p = policies[i],
-    prev = policies.find(
-      (x) =>
-        x.domain === p.domain &&
-        x.status === (p.status === "Published" ? "Archived" : "Published"),
-    ),
-    published = p.status === "Published";
-  modal(
-    "Policy review",
-    mono(p.domain) +
-      table(
-        ["Setting", published ? "Archived" : "Published", p.status],
-        [
-          "name",
-          "version",
-          "mode",
-          "rule",
-          "threshold",
-          "action",
-          "failure",
-          "notes",
-        ].map((k) => [[k, esc(prev?.[k] || "—"), esc(p[k] || "—")]]),
-      ) +
-      warning() +
-      (published
-        ? ""
-        : button(
-            p.status === "Archived" ? "Rollback" : "Publish",
-            "publish(" + i + ")",
-            "check",
-            "btn primary mt-4",
-          )),
-    true,
-  );
-}
-function publish(i) {
-  const p = policies[i],
-    d = domains.find((x) => x.name === p.domain);
-  if (!d.verified && p.mode === modes[0]) {
-    dlg.insertAdjacentHTML(
-      "beforeend",
-      notice("Verify the sample domain and origin first."),
+function policyForm() {
+  ensureDeps();
+  const dstate = liveState.domains;
+  if (!dstate.loaded && !dstate.error) {
+    modal(
+      "Create policy draft",
+      loadingBox("domains") +
+        button("Reload domains", "dlg.close();loadList('domains',true);draw()", "refresh-cw", "btn mt-3"),
+      true,
+      "Live backend · Policy draft",
     );
     return;
   }
-  const rollback = p.status === "Archived";
-  policies
-    .filter((x) => x.status === "Published" && x.domain === p.domain)
-    .forEach((x) => (x.status = "Archived"));
-  const v = {
-    ...p,
-    version: ++version,
-    status: "Published",
-    updated: "Just now",
-  };
-  if (rollback) policies.unshift(v);
-  else Object.assign(p, v);
-  d.policy = p.name;
-  d.mode = p.mode;
-  filters = {};
-  done(rollback ? "Policy rolled back" : "Policy published", p.name);
+  if (!dstate.loaded && dstate.error) {
+    modal(
+      "Create policy draft",
+      errorBox(dstate.error, "domains", "Could not load domains") +
+        button("Close", "dlg.close()", "", "btn mt-3"),
+      true,
+      "Live backend · Policy draft",
+    );
+    return;
+  }
+  const eligible = eligibleDomains();
+  if (!eligible.length) {
+    modal(
+      "Create policy draft",
+      info("No verified domains are available. Add a domain and complete DNS TXT verification before creating a policy.") +
+        button("Go to Domains", "dlg.close();go(1)", "globe", "btn primary mt-3"),
+      true,
+      "Live backend · Policy draft",
+    );
+    return;
+  }
+  const opts = eligible
+    .map(
+      (d) =>
+        `<option value="${esc(d.id)}">${esc(d.hostname)} · ${esc(liveDomainStatus(d))}</option>`,
+    )
+    .join("");
+  modal(
+    "Create policy draft",
+    form(
+      `<label>Domain<select name="domain_id" required>${opts}</select></label>` +
+        pairs([
+          ["Policy document", mono('{"mode":"observe"}')],
+          ["Initial state", tag("Draft")],
+        ]) +
+        info(
+          "The backend currently supports a single policy document schema: {\"mode\":\"observe\"}. Creating a draft does not change active traffic decisions until it is published.",
+        ) +
+        warning(),
+      "Create policy draft",
+    ),
+    true,
+    "Live backend · Policy draft",
+  );
+  bindAsync(async (v) => {
+    const domainId = String(v.domain_id || "");
+    if (!domainId) throw Error("Select a verified domain.");
+    const created = await api("POST", "/api/v1/policies", {
+      body: { domain_id: domainId, document: { mode: "observe" } },
+    });
+    dlg.close();
+    toast("Policy draft v" + (created?.version ?? "?") + " created");
+    await reloadLive(["policies", "domains", "metrics"]);
+    draw();
+    modal(
+      "Policy draft created",
+      pairs([
+        ["Policy ID", mono(created?.id || "—")],
+        ["Domain", mono(domainHost(created?.domain_id || domainId))],
+        ["Version", mono("v" + (created?.version ?? "—"))],
+        ["State", tag(policyStateLabel(created))],
+        ["Document", `<code>${esc(JSON.stringify(created?.document ?? { mode: "observe" }))}</code>`],
+        ["Created", fmtTime(created?.created_at)],
+      ]) +
+        info("Publish this draft from the policy list when it is ready.") +
+        button("View policies", "dlg.close();go(5)", "shield-check", "btn primary mt-3"),
+      true,
+      "Live backend · Policy draft",
+    );
+  });
 }
-
+function viewPolicy(id) {
+  const p = liveState.policies.items.find((x) => String(x.id) === String(id));
+  if (!p) {
+    toast("Policy not found in the loaded list");
+    return;
+  }
+  modal(
+    "Policy v" + (p.version ?? "?") + " · " + policyStateLabel(p),
+    pairs([
+      ["Policy ID", mono(p.id || "—")],
+      ["Domain", mono(domainHost(p.domain_id))],
+      ["Version", mono("v" + (p.version ?? "—"))],
+      ["State", tag(policyStateLabel(p))],
+      ["Created by", p.created_by ? mono(p.created_by) : "—"],
+      ["Created", fmtTime(p.created_at)],
+      ["Updated", fmtTime(p.updated_at)],
+      ["Published", p.published_at ? fmtTime(p.published_at) : "—"],
+    ]) +
+      "<h3>Document</h3>" +
+      `<pre class="json-block">${esc(prettyJson(p.document))}</pre>` +
+      warning() +
+      (p.state === "draft"
+        ? button("Publish", policyActionInline(p.id, "publish"), "check", "btn primary mt-3")
+        : "") +
+      (p.state === "superseded"
+        ? button("Rollback to this version", policyActionInline(p.id, "rollback"), "history", "btn primary mt-3")
+        : ""),
+    true,
+    "Live backend · Policy",
+  );
+}
+async function policyAction(id, action) {
+  const isPublish = action === "publish";
+  const verb = isPublish ? "Publish" : "Rollback";
+  try {
+    const res = await api(
+      "POST",
+      "/api/v1/policies/" + encodeURIComponent(id) + "/" + (isPublish ? "publish" : "rollback"),
+    );
+    const p = res && res.policy ? res.policy : res || {};
+    toast(
+      (isPublish ? "Published v" : "Rolled back to v") +
+        (p.version ?? "?") +
+        " · snapshot " +
+        (res?.snapshot_version ?? "—"),
+    );
+    await reloadLive(["policies", "domains", "metrics"]);
+    draw();
+    modal(
+      isPublish ? "Policy published" : "Policy rolled back",
+      pairs([
+        ["Policy ID", mono(p.id || id)],
+        ["Domain", mono(domainHost(p.domain_id))],
+        ["Version", mono("v" + (p.version ?? "—"))],
+        ["State", tag(policyStateLabel(p))],
+        ["Snapshot version", res?.snapshot_version == null ? "—" : mono(String(res.snapshot_version))],
+        ["Snapshot expires", res?.snapshot_expires_at ? fmtTime(res.snapshot_expires_at) : "—"],
+        ["Published at", p.published_at ? fmtTime(p.published_at) : "—"],
+      ]) + info("The live policy list and metrics have been refreshed."),
+      true,
+      "Live backend · Policy",
+    );
+  } catch (err) {
+    if (err.status === 401) return;
+    if (err.status === 409 || err.status === 404 || err.status === 422) {
+      await reloadLive(["policies", "domains", "metrics"]);
+      draw();
+    }
+    modal(
+      verb + " failed",
+      notice(esc(errText(err))) +
+        info(
+          "Review the current policy state. Only draft policies can be published, and only superseded versions can be rolled back to.",
+        ) +
+        button("Close", "dlg.close()", "", "btn mt-3"),
+      true,
+      "Live backend · Policy",
+    );
+  }
+}
 const limits = [
   {
     domain: names()[0],
@@ -2354,33 +2519,80 @@ const warnings = [
   "Previously validated policy",
 ];
 function health() {
-  const s = scenario;
+  ensureDeps();
+  const ready = liveState.ready, met = liveState.metrics, s = scenario;
+  let readyHtml;
+  if (!ready.loaded && ready.loading) readyHtml = loadingBox("backend readiness");
+  else if (!ready.loaded && ready.error)
+    readyHtml = errorBox(ready.error, "ready", "Could not reach /health/ready");
+  else if (ready.data) {
+    const r = ready.data, c = r.checks || {};
+    readyHtml = pairs([
+      ["Status", tag(r.status === "ready" ? "Ready" : "Not ready")],
+      ["Database check", c.db ? `<span class="ok">${icon("circle-check")}OK</span>` : tag("Failed")],
+      ["Master key", c.master_key ? `<span class="ok">${icon("circle-check")}OK</span>` : tag("Failed")],
+      ["Snapshot writer", c.snapshot_writer ? `<span class="ok">${icon("circle-check")}OK</span>` : tag("Failed")],
+      ["Last snapshot", fmtTime(r.last_snapshot_at)],
+      ...(r.snapshot_error ? [["Snapshot error", esc(r.snapshot_error)]] : []),
+    ]);
+  } else readyHtml = info("Readiness has not been checked yet.");
+  let metricsHtml;
+  if (!met.loaded && met.loading) metricsHtml = loadingBox("live metrics");
+  else if (!met.loaded && met.error)
+    metricsHtml = errorBox(met.error, "metrics", "Could not load /api/v1/metrics");
+  else if (met.data) {
+    const m = met.data, d = m.domains || {}, p = m.policies || {};
+    metricsHtml = pairs([
+      ["Snapshot version", mono(String(m.snapshot_version ?? "—"))],
+      ["Last snapshot", fmtTime(m.last_snapshot_at)],
+      ["Snapshot writer", m.snapshot_writer_ok ? `<span class="ok">${icon("circle-check")}OK</span>` : tag("Failed")],
+      ["Domains", `${count(d.total ?? 0)} total · ${count(d.active ?? 0)} active · ${count(d.verified ?? 0)} verified · ${count(d.pending ?? 0)} pending`],
+      ["Policies", `${count(p.total ?? 0)} total · ${count(p.draft ?? 0)} draft · ${count(p.published ?? 0)} published · ${count(p.superseded ?? 0)} superseded`],
+      ["Events", count(m.events ?? 0)],
+      ["Incidents", count(m.incidents ?? 0)],
+      ["Audit records", count(m.audit_logs ?? 0)],
+    ]);
+  } else metricsHtml = info("Metrics have not been loaded yet.");
   view(
     box(
-      "Health scenarios",
-      info("Select a warning to preview its impact on this page only.") +
-        `<select aria-label="Preview warning" onchange="scenario=this.selectedIndex;health()">${options(warnings, warnings[s])}</select>` +
-        (s
-          ? notice(
-              [
-                "",
-                "Monitoring may lag. Requests continue.",
-                "New event writes may fail. Request processing continues.",
-                "Monitoring and changes unavailable. Guard continues with the last validated policy.",
-                "Requests use older rules. New policy changes are delayed.",
-              ][s],
-            )
-          : ""),
+      "Backend readiness · /health/ready",
+      readyHtml,
+      single("refresh-cw", "loadReady(true)", "Refresh readiness"),
+      "status",
     ) +
+      box(
+        "Live metrics · /api/v1/metrics",
+        metricsHtml,
+        single("refresh-cw", "loadMetrics(true)", "Refresh metrics"),
+      ) +
+      box(
+        "Prototype scenario preview · simulation",
+        notice(
+          "Simulation only. The warning scenarios, CPU/memory/disk figures and process list below are sample values, not live backend data.",
+        ) +
+          info("Select a warning to preview its impact on this panel only.") +
+          `<select aria-label="Preview warning" onchange="scenario=this.selectedIndex;health()">${options(warnings, warnings[s])}</select>` +
+          (s
+            ? notice(
+                [
+                  "",
+                  "Monitoring may lag. Requests continue.",
+                  "New event writes may fail. Request processing continues.",
+                  "Monitoring and changes unavailable. Guard continues with the last validated policy.",
+                  "Requests use older rules. New policy changes are delayed.",
+                ][s],
+              )
+            : ""),
+      ) +
       metrics([
-        ["CPU usage", "18%", "gauge"],
-        ["Memory", "416 MB", "server"],
-        ["Disk usage", s === 2 ? "94%" : "38%", "database"],
-        ["Dropped events", s === 1 ? "17" : "0", "activity"],
+        ["CPU usage (sample)", "18%", "gauge"],
+        ["Memory (sample)", "416 MB", "server"],
+        ["Disk usage (sample)", s === 2 ? "94%" : "38%", "database"],
+        ["Dropped events (sample)", s === 1 ? "17" : "0", "activity"],
       ]) +
       '<div class="duo">' +
       box(
-        "Processes",
+        "Processes (sample)",
         pairs([
           ["Guard", tag("Operational")],
           ["Backend", tag(s === 3 ? "Unavailable" : "Operational")],
@@ -2391,7 +2603,7 @@ function health() {
         ]),
       ) +
       box(
-        "Recent system events",
+        "Recent system events (sample)",
         pairs([
           ["Now", warnings[s]],
           ["2 min ago", "Storage check completed"],
@@ -2486,51 +2698,65 @@ function security() {
   );
 }
 function audit() {
-  list(
-    "Administrative history",
-    logs,
+  ensureDeps();
+  const s = liveState.audit;
+  const items = s.items || [];
+  const actionsList = [...new Set(items.map((x) => x.action).filter(Boolean))].sort();
+  const outcomes = [...new Set(items.map((x) => x.outcome).filter(Boolean))].sort();
+  liveListView(
+    "audit",
+    "Live administrative audit log",
+    items,
     {
-      actor: ["actors", [...new Set(logs.map((l) => l.actor))]],
-      action: ["actions", [...new Set(logs.map((l) => l.action))]],
-      outcome: ["outcomes", ["Success", "Simulated"]],
+      action: ["Action", actionsList],
+      outcome: ["Outcome", outcomes],
     },
-    (rows) =>
-      table(
-        ["Timestamp", "Actor", "Action", "Target", "Outcome", "Details"],
-        rows.map((x) => {
-          const fn = "auditDetail(" + logs.indexOf(x) + ")";
-          return [
-            [
-              x.time,
-              esc(x.actor),
-              x.action,
-              esc(x.target),
-              tag(x.outcome),
-              single("eye", fn, "Audit details"),
-            ],
-            fn,
-          ];
-        }),
-      ),
+    ["Time", "Actor", "Action", "Target", "Outcome", "Policy version", "Details"],
+    (x) => [
+      fmtTime(x.time),
+      esc(x.actor_username || x.actor_id || "system"),
+      esc(x.action || "—"),
+      x.target ? (String(x.target).length > 16 ? mono(x.target) : esc(String(x.target))) : "—",
+      tag(String(x.outcome || "—")),
+      x.policy_version == null ? "—" : mono("v" + x.policy_version),
+      button("Details", liveAuditDetailInline(x.id), "eye", "link"),
+    ],
+    "No audit records have been recorded yet.",
+    notice("Audit records are read-only. Each entry includes the actor, action, target, outcome and policy version returned by the backend."),
   );
 }
-function auditDetail(i) {
+function liveAuditDetail(id) {
+  const x = liveState.audit.items.find((a) => String(a.id) === String(id));
+  if (!x) {
+    toast("Audit record not found in the loaded list");
+    return;
+  }
   modal(
     "Audit record",
-    pairs(Object.entries(logs[i]).map(([k, v]) => [k, esc(v)])) +
-      info(
-        "Example administrative record. Session changes exist only in this tab.",
-      ),
+    pairs([
+      ["Record ID", mono(x.id || "—")],
+      ["Time", fmtTime(x.time)],
+      ["Actor", esc(x.actor_username || "—")],
+      ["Actor ID", x.actor_id ? mono(x.actor_id) : "—"],
+      ["Action", esc(x.action || "—")],
+      ["Target", x.target ? mono(x.target) : "—"],
+      ["Outcome", tag(String(x.outcome || "—"))],
+      ["Policy version", x.policy_version == null ? "—" : mono("v" + x.policy_version)],
+    ]) +
+      "<h3>Details</h3>" +
+      `<pre class="json-block">${esc(prettyJson(x.details))}</pre>` +
+      info("Read-only administrative record from the live backend."),
     true,
+    "Live backend · Read-only",
   );
 }
-let admins = [
-  ["Alex Morgan", "Administrator"],
-  ["Maya Chen", "Analyst"],
-];
 function settings() {
+  const u = authState.user || {};
   view(
-    '<div class="duo">' +
+    notice(
+      "Local prototype settings. Instance label and notice preference are stored only in this browser; they are not sent to the backend.",
+    ) +
+      '<div class="duo">' +
       box(
         "Local instance",
         form(
@@ -2541,45 +2767,23 @@ function settings() {
             "text",
             'required maxlength="25"',
           ) +
-            field(
-              "profile",
-              "Your display name",
-              profile,
-              "text",
-              'required maxlength="26"',
-            ) +
             toggle("notices", "Show overview notice", !hidden),
         ),
       ) +
       box(
-        "Administrators",
+        "Signed-in account",
         table(
-          ["Name", "Role"],
-          admins.map((a) => [a.map(esc)]),
-        ) + button("Add sample member", "member()", "plus", "btn mt-4"),
+          ["Username", "Role"],
+          [[esc(u.username || "—"), esc(roleLabel())]],
+        ) + info("Administrator accounts are managed by the backend CLI, not from this dashboard."),
       ) +
       "</div>",
   );
   bind((v) => {
     instance = v.instance.trim();
-    profile = admins[0][0] = v.profile.trim();
     hidden = !v.notices;
     store("notice", +hidden);
     done("Preferences updated");
-  });
-}
-function member() {
-  modal(
-    "Sample member",
-    form(
-      field("name", "Display name") +
-        pick("role", "Role", ["Analyst", "Administrator"]),
-      "Add member",
-    ),
-  );
-  bind((v) => {
-    admins.push([v.name, v.role]);
-    done("Sample member added");
   });
 }
 function docs() {
@@ -2588,20 +2792,24 @@ function docs() {
       "Gateway guide",
       [
         [
+          "Live pages",
+          "Domains, Policies, Security events, Incidents, Audit logs and Health call the same-origin Lieshees backend at /api/v1 and /health. Mutations require the session cookie plus the X-CSRF-Token header stored by this tab after sign-in.",
+        ],
+        [
           "Domain onboarding",
-          "Create a sample domain in Domains. Use the row menu to simulate ownership and origin checks. Edit the mode to activate protection. No connections are made.",
+          "Add a hostname and HTTP(S) upstream origin in Domains. The backend returns a DNS TXT verification name and value once; publish the TXT record, then choose Verify. A verified domain can receive a policy draft.",
         ],
         [
           "Policy lifecycle",
-          "Create a draft for one domain, compare the current settings and publish. Rolling back creates a new version based on an archive.",
+          "Create a draft for a verified domain using the backend's supported observe document. Publish a draft to activate it and write a new snapshot; roll back to a superseded version to make it published again. Publish and rollback responses report the resulting snapshot version.",
         ],
         [
           "Restore documentation",
           "In a separate environment, verify the backup source and integrity. Stop writes, preserve the current state and restore a consistent SQLite backup using the supported tools. Check database integrity, policy version and administrator access before resuming service. No restore is executed here.",
         ],
         [
-          "Sample data",
-          "Times use a fixed snapshot at 12:00 UTC on 25 December 2026. Charts are illustrative. Tables show selected examples, not every request.",
+          "Simulated pages",
+          "Traffic charts, Rate limiting, Dungeon challenge, Decoy environments, Storage and retention, Security and keys, Settings, Documentation and Help are local prototypes. Their data and actions remain in this tab and are not sent to the backend.",
         ],
       ]
         .map(([a, b]) => "<h3>" + a + "</h3>" + info(b))
@@ -2612,12 +2820,12 @@ function docs() {
 function help() {
   view(
     box(
-      "Using this prototype",
+      "Using this dashboard",
       info(
-        "Press Ctrl or ⌘ K to search. Escape closes a drawer. Select a domain in the top bar to narrow records. Use the arrow keys when the chart or practice dungeon has focus.",
+        "Press Ctrl or ⌘ K to search. Escape closes a drawer. Select a domain in the top bar to narrow live records on live pages. Use the arrow keys when the chart or practice dungeon has focus.",
       ) +
         info(
-          "Use fictional entries only. Reload to reset all simulated changes. Selected page and dismissed notices may persist.",
+          "Live pages read from the same-origin Lieshees backend and require a signed-in session. If the backend is unavailable or the session ends, the sign-in screen appears again.",
         ) +
         button("Read documentation", "go(14)", "book-open"),
     ),
@@ -2629,5 +2837,40 @@ document.addEventListener("keydown", (e) => {
     search();
   }
 });
-if (!pages[pg]) pg = 0;
-draw();
+async function boot() {
+  const bootEl = $("#boot");
+  if (bootEl) bootEl.hidden = false;
+  const gate = $("#authGate");
+  if (gate) gate.hidden = true;
+  updateLoginMethodUI();
+  const method = $("#loginMethod");
+  if (method) method.onchange = updateLoginMethodUI;
+  const loginForm = $("#loginForm");
+  if (loginForm) loginForm.onsubmit = loginSubmit;
+  try {
+    const s = await api("GET", "/api/v1/auth/session", { auth: false });
+    const savedCsrf = sessionGet(AUTH_KEY);
+    if (!savedCsrf) {
+      authState.user = s.user || null;
+      authState.expiresAt = s.expires_at || null;
+      showAuthScreen(
+        "An active session was found, but this tab needs a quick sign-in again to restore CSRF protection.",
+        "info",
+      );
+      return;
+    }
+    authState.user = s.user;
+    authState.csrf = savedCsrf;
+    authState.expiresAt = s.expires_at || null;
+    try { sessionSet(USER_KEY, JSON.stringify(s.user)); } catch {}
+    enterApp();
+  } catch (err) {
+    if (err.status === 401) showAuthScreen();
+    else
+      showAuthScreen(
+        "Cannot reach the Lieshees backend. Start the backend on this origin and reload to sign in.",
+        "error",
+      );
+  }
+}
+boot();
