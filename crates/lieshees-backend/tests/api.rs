@@ -463,7 +463,34 @@ async fn domain_create_validation_verification_and_patch() {
         .unwrap();
     assert_eq!(wrong.status(), 422);
 
+    let reissued = client
+        .post(format!("{base}/api/v1/domains/{domain_id}/verification"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reissued.status(), 200);
+    let reissued: Value = reissued.json().await.unwrap();
+    let new_token = reissued["verification"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!new_token.is_empty());
+    assert_ne!(new_token, raw_token);
+    assert_eq!(
+        reissued["verification"]["name"],
+        "_lieshees-verify.app.example.test"
+    );
     resolver.set_for_host("app.example.test", &raw_token);
+    let stale = client
+        .post(format!("{base}/api/v1/domains/{domain_id}/verify"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), 422);
+
+    resolver.set_for_host("app.example.test", &new_token);
     let verify = client
         .post(format!("{base}/api/v1/domains/{domain_id}/verify"))
         .bearer_auth(&token)
@@ -475,6 +502,14 @@ async fn domain_create_validation_verification_and_patch() {
     assert_eq!(verified["status"], "verified");
     assert_eq!(verified["verification_state"], "verified");
     assert!(verified["verification"].is_null());
+
+    let reissue_verified = client
+        .post(format!("{base}/api/v1/domains/{domain_id}/verification"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reissue_verified.status(), 409);
 
     let verify_again = client
         .post(format!("{base}/api/v1/domains/{domain_id}/verify"))

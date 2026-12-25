@@ -1,4 +1,0 @@
-# Build output and local tooling (runtime assets live in public/assets).
-node_modules/
-dist/
-.astro/

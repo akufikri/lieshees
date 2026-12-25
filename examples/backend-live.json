@@ -6,6 +6,5 @@
   "master_key_id": "k1",
   "snapshot_ttl_secs": 600,
   "snapshot_refresh_secs": 30,
-  "secure_cookies": false,
-  "static_dir": "dashboard/dist"
+  "secure_cookies": false
 }

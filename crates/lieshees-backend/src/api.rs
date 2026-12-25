@@ -292,6 +292,10 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/domains", get(list_domains).post(create_domain))
         .route("/domains/{id}", get(get_domain).patch(patch_domain))
         .route("/domains/{id}/verify", post(verify_domain))
+        .route(
+            "/domains/{id}/verification",
+            post(reissue_domain_verification),
+        )
         .route("/policies", get(list_policies).post(create_policy))
         .route("/policies/{id}", get(get_policy))
         .route("/policies/{id}/publish", post(publish_policy))
@@ -1229,6 +1233,87 @@ async fn verify_domain(
         Ok(view) => Json(view).into_response(),
         Err(err) => ApiError::from_backend(err).with_rid(rid).into_response(),
     }
+}
+
+async fn reissue_domain_verification(
+    Extension(RequestId(rid)): Extension<RequestId>,
+    State(state): State<Arc<AppState>>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+) -> Response {
+    match reissue_domain_verification_inner(state, auth, id).await {
+        Ok(view) => Json(view).into_response(),
+        Err(err) => ApiError::from_backend(err).with_rid(rid).into_response(),
+    }
+}
+
+async fn reissue_domain_verification_inner(
+    state: Arc<AppState>,
+    auth: AuthUser,
+    id: String,
+) -> Result<DomainView, BackendError> {
+    auth.require_admin()?;
+    let id_for_read = id.clone();
+    let row = state
+        .db
+        .run(move |conn| Ok(fetch_domain_row(conn, &id_for_read)?))
+        .await?
+        .ok_or_else(|| BackendError::NotFound("domain not found".into()))?;
+    if row.verification_state == "verified" || row.status == "active" {
+        return Err(BackendError::Conflict("domain is already verified".into()));
+    }
+    let token = random_token(32)?;
+    let token_hash = sha256_hex(token.as_bytes());
+    let now = now_utc();
+    let now_s = format_ts(now);
+    let expires_at = format_ts(after_secs(now, VERIFICATION_TTL_SECS));
+    let actor = auth.user.id.clone();
+    let details = auth.audit_details(json!({"hostname": row.hostname}));
+    let id_tx = id.clone();
+    let token_hash_tx = token_hash;
+    let expires_at_tx = expires_at.clone();
+    let now_s_tx = now_s.clone();
+    state
+        .db
+        .run(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let updated = tx.execute(
+                "UPDATE domains
+                 SET verification_state = 'pending',
+                     status = 'pending',
+                     verification_token_hash = ?1,
+                     verification_expires_at = ?2,
+                     updated_at = ?3
+                 WHERE id = ?4 AND verification_state != 'verified' AND status != 'active'",
+                params![token_hash_tx, expires_at_tx, now_s_tx, id_tx],
+            )?;
+            if updated == 0 {
+                return Err(BackendError::Conflict(
+                    "domain verification state changed".into(),
+                ));
+            }
+            db::insert_audit(
+                &tx,
+                &AuditEntry {
+                    actor_id: Some(&actor),
+                    action: "domain.verification.reissue",
+                    target: Some(&id_tx),
+                    outcome: "success",
+                    policy_version: None,
+                    details: Some(&details),
+                },
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    let id_reload = id;
+    let row = state
+        .db
+        .run(move |conn| Ok(fetch_domain_row(conn, &id_reload)?))
+        .await?
+        .ok_or_else(|| BackendError::NotFound("domain not found".into()))?;
+    Ok(row.view(Some(token)))
 }
 
 async fn verify_domain_inner(
