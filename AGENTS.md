@@ -1,3 +1,226 @@
+# AGENTS.md
+
+Instructions for AI coding agents and end-user setup assistants working in this repository.
+
+## First response and setup fast path
+
+When the user asks to install, run, or try Lieshees, prefer the launcher over
+manual commands. Work from the repository root.
+
+1. Check state first:
+   ```bash
+   pwd
+   git status --short
+   ./lieshees.sh status
+   ```
+2. Start or initialize with one command:
+   ```bash
+   ./lieshees.sh start
+   ```
+   For release binaries:
+   ```bash
+   LIESHEES_PROFILE=release ./lieshees.sh start
+   ```
+3. Verify readiness:
+   ```bash
+   curl -fsS http://127.0.0.1:8081/health/ready
+   curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8081/
+   ```
+   Expected: health JSON with `"status":"ready"`, HTTP `200`.
+
+4. Report to the user:
+   - Dashboard/API URL: `http://127.0.0.1:8081`
+   - Runtime directory: `$LIESHEES_HOME` or `~/.lieshees`
+   - Admin login file: `<runtime>/admin-bootstrap.txt` (username, password,
+     TOTP secret, recovery codes; mode `600`)
+   - Useful controls: `./lieshees.sh status`, `logs`, `stop`, `dev`, `guard`.
+
+Never commit runtime files, admin credentials, database files, master keys,
+logs, or `out/`. Never delete an existing runtime directory unless the user
+explicitly asks; it contains their admin account and data.
+
+### Launcher quick reference
+
+| Command | Purpose |
+| --- | --- |
+| `./lieshees.sh start` | Build missing pieces, initialize runtime/admin if needed, serve dashboard/API on `:8081` |
+| `./lieshees.sh dev` | Backend + Next.js dev server on `:3000` (proxies to backend `:8081`) |
+| `./lieshees.sh guard` | Start Guard from `<runtime>/snapshot.json`; requires a published policy first |
+| `./lieshees.sh build` | Build Rust binaries and dashboard static export `out/` |
+| `./lieshees.sh status` | Show backend, dev and Guard state |
+| `./lieshees.sh logs [backend\|dev\|guard]` | Follow runtime logs |
+| `./lieshees.sh stop` | Stop processes tracked by the runtime PID files |
+| `./lieshees.sh start --rebuild` | Force rebuild before start; also works with `dev`, `guard`, `build` |
+
+Environment overrides: `LIESHEES_HOME` (default `~/.lieshees`),
+`LIESHEES_PORT` (`8081`), `LIESHEES_DEV_PORT` (`3000`), `LIESHEES_GUARD_PORT`
+(`8080`), `LIESHEES_GUARD_STATUS_PORT` (`9090`), `LIESHEES_PROFILE`
+(`debug`/`release`), `LIESHEES_ADMIN_USERNAME` (`admin`),
+`LIESHEES_ADMIN_PASSWORD`, `LIESHEES_OPEN=1`.
+
+If `start` faces a port conflict, check what owns the port before stopping
+anything. For a static test on another port use `LIESHEES_PORT=18081`; note the
+Next dev proxy is fixed to backend `127.0.0.1:8081` in `next.config.ts`.
+
+## Project layout
+
+Lieshees is a self-hosted web defense and deception gateway. One repository
+holds a Rust workspace and the Next.js control-plane dashboard.
+
+- `crates/lieshees-core/` — hostname, upstream and policy snapshot validation
+  library.
+- `crates/lieshees-guard/` — Rust HTTP(S) reverse proxy; routes using an
+  immutable validated snapshot. Needs a valid non-empty snapshot at startup.
+- `crates/lieshees-backend/` — Rust control plane: SQLite storage, admin API,
+  auth, domains, policies, audit and snapshot publication.
+- `src/`, `package.json`, `next.config.ts`, `tsconfig.json`,
+  `components.json`, `eslint.config.mjs` — Next.js 16.5 App Router dashboard at
+  the repository root; static export (`output: "export"`, `trailingSlash: true`).
+- `examples/` — example backend/guard/snapshot configs. Do not put generated
+  master keys/SQLite runtime data in tracked examples.
+- `lieshees.sh` — end-user launcher script. Keep it working when changing
+  setup instructions or paths.
+- `docs/` — local-only design notes, ignored by git. Do not commit it.
+- `README.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — user and
+  release documentation.
+
+Stack: Rust 2021 workspace (`axum`, `hyper`, `rusqlite`, `rustls`, `tokio`);
+Next.js 16.5, React 19, shadcn `base-nova` (Base UI primitives, not Radix),
+Tailwind CSS 4, `@tanstack/react-table` v8, react-hook-form and zod. Use `pnpm`
+(`packageManager: pnpm@11.0.3`), not npm/yarn.
+
+## Architecture and data flow
+
+```text
+Client -> Guard ingress/TLS -> host validation -> policy snapshot -> signals
+       -> decision -> upstream OR challenge OR short block OR isolated decoy
+       -> bounded event queue -> background writer -> storage
+
+Admin/API client -> Rust backend API -> SQLite
+                       backend publishes snapshot -> Guard
+```
+
+- Backend binds `127.0.0.1:8081` in local configs; dashboard static export is
+  served by the backend from root `out/` when `static_dir` is configured.
+- Guard validates its snapshot file at startup and must not trust unvalidated
+  hosts/upstreams. Do not bypass `lieshees-core` validation.
+- Domain ownership uses DNS TXT `_lieshees-verify.<hostname>` with a one-time
+  token (expires after 24h). Publishing a policy for a verified domain marks it
+  active and triggers snapshot publication.
+- Only `{"mode":"observe"}` policy behavior is currently implemented.
+
+## Backend and auth rules
+
+- Local backend config schema: `bind`, `db_path`, `snapshot_path`,
+  `master_key_path`, `master_key_id`, `snapshot_ttl_secs`,
+  `snapshot_refresh_secs`, `secure_cookies`, optional `static_dir`.
+  `static_dir` must exist before backend startup; build the dashboard first.
+- Create an admin by piping one password line (minimum 12 characters) to
+  `lieshees-backend create-admin --config <cfg> --username <name>`. TOTP secret
+  and recovery codes are printed once. Do not create a second admin blindly.
+- Authentication uses an HttpOnly session cookie plus `X-CSRF-Token` on
+  mutations; login returns `csrf_token` stored in `sessionStorage` key
+  `lieshees.csrf`. Bearer tokens work for authorized reads/mutations without
+  CSRF. Error envelope: `{ "error": { "code", "message", "details", "request_id" } }`.
+- Use `/api/v1/summary` for aggregate metrics. Backend exposes
+  `/api/v1/summary` as an alias of `/api/v1/metrics` (same handler) because
+  browser extensions such as Ghostery can block `/api/v1/metrics` with
+  `net::ERR_BLOCKED_BY_CLIENT` even when the backend is healthy.
+- Keep honestly unimplemented surfaces read-only with clear labels: events/
+  incidents mutations, traffic throttling rules, server-side challenge
+  verification, decoy routing, retention cleanup, master-key rotation, HTTP
+  token management. Do not fake these with mocks.
+- When changing API response shapes, update `src/lib/types.ts`, schemas in
+  `src/lib/schemas.ts`, affected hooks/pages and relevant backend tests together.
+- Preserve security boundaries: validate host/upstream inputs, keep secrets
+  out of logs/audit details, do not weaken CSRF/auth checks for convenience.
+
+## Frontend rules and traps
+
+- Next.js 16 has breaking changes. Before editing Next-specific code, read the
+  relevant installed guide under `node_modules/next/dist/docs/` and follow
+  deprecation notices. Do not upgrade Next unless asked.
+- Keep the dashboard free of hardcoded/mock/sample data. Every page should use
+  live backend endpoints or an honest empty/read-only state.
+- shadcn uses `base-nova` (Base UI). Import generated primitives from
+  `src/components/ui/`; check existing patterns before adding components.
+- Static export routes include trailing slashes (`/domains/`, `/system-health/`).
+  Browser tests and links must account for that.
+- `VerificationDialog` must remain safe when `domain` is null; otherwise closing
+  animation flashes the fallback token warning and can block interaction.
+- `DataTable` row click ignores buttons/inputs/links. Base UI checkbox works
+  inside Popover for column visibility. Base UI Select must use an `items` map so
+  labels render instead of raw values.
+- After submitting domain dialogs, wait for the dialog to unmount before
+  clicking background elements.
+- Do not edit `next-env.d.ts` (generated). `AGENTS.md` contains Next-managed
+  marker blocks; preserve those markers/blocks when editing this file.
+
+## Verification checklist
+
+Run the checks that cover the change, from the repository root:
+
+```bash
+# Rust
+cargo build --bins
+cargo test --workspace          # or the narrow crate/test while iterating
+
+# Dashboard
+pnpm exec next typegen
+pnpm exec tsc --noEmit
+pnpm run lint
+pnpm run build                  # writes out/
+
+# Launcher
+bash -n lieshees.sh
+```
+
+For end-to-end UI work, use an authenticated browser session against the
+dashboard and check the changed page, console errors and network requests.
+For launcher changes, test with an isolated runtime and alternate port, e.g.:
+
+```bash
+LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 ./lieshees.sh start
+curl -fsS http://127.0.0.1:18081/health/ready
+LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 ./lieshees.sh stop
+```
+
+Only one Next dev server can run per project directory; stop an existing dev
+process before starting another. If the user's browser reports "Cannot reach
+the Lieshees backend", verify `/health/ready` and check extension blocking
+before blaming CORS or the backend.
+
+## Troubleshooting map
+
+- `Cannot reach the Lieshees backend` / network error: backend not running,
+  wrong port, or browser extension blocked the request. Check health endpoint
+  and DevTools/console; do not change CORS blindly.
+- `ERR_BLOCKED_BY_CLIENT` on `/api/v1/metrics`: extension block; dashboard
+  should use `/api/v1/summary` (both backend routes are valid).
+- Backend startup fails on `static_dir`: directory missing; run `pnpm build`
+  (or `./lieshees.sh build`) so root `out/` exists, and use an absolute path.
+- `Another next dev server is already running`: stop the existing Next dev
+  process/service; Next refuses a second dev server in the same directory.
+- Guard fails to start: no valid non-empty snapshot at `snapshot_path`; add and
+  verify a domain in Dashboard, then publish a policy before `./lieshees.sh guard`.
+- `create-admin` fails: password under 12 characters or admin already exists.
+  Check runtime database/admin file; do not overwrite user data.
+
+## Repo, release and license conventions
+
+- Do not commit generated/ignored files: `node_modules/`, `.next/`, `out/`,
+  `target/`, `docs/`, `cache/`, runtime DB/keys/logs, `next-env.d.ts`.
+- Keep changes scoped; use conventional commit subjects (e.g.
+  `feat: ...`, `fix: ...`, `docs: ...`); do not move/delete release tags unless
+  explicitly asked.
+- Current version is `0.1.0` (`Cargo.toml`, `package.json`, `CHANGELOG.md`,
+  GitHub release `v0.1.0`). Project code is MIT; bundled DM Sans (OFL 1.1) and
+  Lucide (ISC) notices live in `THIRD_PARTY_NOTICES.md` and `src/app/fonts/`.
+- When changing user-visible setup/configuration/API behavior, update README
+  and CHANGELOG if it affects the release-facing contract.
+
+<!-- The blocks below are managed by Next.js (`next dev`); keep their markers intact. -->
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
