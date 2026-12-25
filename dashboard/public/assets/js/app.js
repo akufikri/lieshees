@@ -27,13 +27,11 @@ const pairs = (items) =>
   "<dl>" +
   items.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("") +
   "</dl>";
-function table(headers, rows, emptyText = "No matching sample records.") {
+function table(headers, rows, emptyText = "No matching records.") {
   return `<div class="scroll" tabindex="0"><table><thead><tr>${headers.map((h) => "<th>" + h + "</th>").join("")}</tr></thead><tbody>${rows.map(([cells, fn]) => `<tr ${fn ? `onclick="${fn}"` : ""}>${cells.map((c) => "<td>" + c + "</td>").join("")}</tr>`).join("") || `<tr><td class="empty" colspan="${headers.length}">${esc(emptyText)}</td></tr>`}</tbody></table></div>`;
 }
 const field = (name, label, v = "", type = "text", attrs = "required") =>
   `<label>${label}<input type="${type}" name="${name}" value="${esc(v)}" ${attrs}></label>`;
-const num = (k, l, v, min = 1, max = 99999) =>
-  field(k, l, v, "number", `required min="${min}" max="${max}"`);
 const options = (items, v) =>
   items
     .map((x) => `<option ${x === v ? "selected" : ""}>${esc(x)}</option>`)
@@ -47,18 +45,16 @@ const variantPick = (v = "auto") =>
         `<option value="${esc(x.id)}" ${x.id === v ? "selected" : ""}>${esc(x.label)}</option>`,
     )
     .join("")}</select></label>`;
-const toggle = (k, label, on = true) =>
-  `<label class="switch"><input type="checkbox" name="${k}" ${on ? "checked" : ""}>${esc(label)}</label>`;
-const form = (body, text = "Save settings", id = "editForm") =>
+const form = (body, text = "Save", id = "editForm") =>
   `<form id="${id}">${body}<div role="alert" class="error"></div><button class="btn primary">${text}</button></form>`;
-function modal(title, html, drawer = false, badge = "Sample data · Simulation only") {
+function modal(title, html, drawer = false, badge = "") {
   dlg.className = drawer ? "drawer" : "";
   dlg.innerHTML =
     row(
       `<h2 id="heading">${esc(title)}</h2>`,
       single("x", "dlg.close()", "Close"),
     ) +
-    (badge ? `<p class="sample">${esc(badge)}</p>` : "") +
+    (badge ? `<p class="mode-badge">${esc(badge)}</p>` : "") +
     html.replace('id="editForm"', 'id="dialogForm"');
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
@@ -145,22 +141,15 @@ const glyphs =
   "layout-dashboard globe activity shield-alert layers shield-check gauge castle boxes heart-pulse database key-round scroll-text settings book-open circle-help".split(
     " ",
   );
-const modes = ["Active protection", "Monitor only", "Temporarily paused"],
-  statuses = ["New", "Investigating", "Resolved", "False positive"],
-  risks = ["High", "Medium", "Low"],
-  ranges = ["Last hour", "Last 24 hours", "Last 7 days", "Last 30 days"],
-  all = "All domains";
+const all = "All domains";
 let pg = +read("page") || 0,
   scope = all,
-  range = ranges[1],
   filters = {},
   limit = 10,
-  hidden = read("notice") === "1",
-  instance = "Main gateway",
-  version = 12;
-const SIM_PAGES = [2, 6, 7, 8, 10, 11, 13, 14, 15];
+  hidden = read("notice") === "1";
 const LIVE_PAGES = [0, 1, 3, 4, 5, 9, 12];
 const LIVE_SCOPE_PAGES = [0, 1, 3, 4, 5];
+const UNAVAILABLE_PAGES = [2, 6, 8, 10, 11, 13];
 const AUTH_KEY = "lieshees-csrf",
   USER_KEY = "lieshees-user";
 const authState = { user: null, csrf: null, expiresAt: null };
@@ -283,7 +272,7 @@ function displayName() {
 }
 function roleLabel() {
   const r = authState.user?.role || "";
-  return r ? r.charAt(0).toUpperCase() + r.slice(1) : "Operator";
+  return r ? r.charAt(0).toUpperCase() + r.slice(1) : "—";
 }
 function initials(name) {
   const parts = String(name || "?").replace(/[^\w.-]+/g, " ").trim().split(/\s+/).filter(Boolean);
@@ -422,126 +411,11 @@ function loadMoreLive(key) {
       if (err.status !== 401) { s.errorMore = err; draw(); }
     });
 }
-const domains = [
-  "atlas.example",
-  "api.atlas.example",
-  "shop.example",
-  "docs.example",
-].map((name, i) => ({
-  name,
-  mode: modes[+(i === 3)],
-  verified: true,
-  url: "https://origin-" + (i + 1) + ".example",
-  policy:
-    i === 1 ? "API baseline" : i === 3 ? "Observation" : "Standard protection",
-  events: [634, 429, 158, 63][i],
-  last: [1, 2, 4, 12][i] + " min ago",
-  notes: "",
-}));
-const names = () => domains.map((d) => d.name);
+const names = () => liveNames();
 const selected = (d) =>
   scope === all ||
   scope === d ||
   (LIVE_SCOPE_PAGES.includes(pg) && !names().includes(scope));
-const domainPick = (v = scope) => pick("domain", "Domain", names(), v);
-const actions = [
-  "Allowed",
-  "Observed",
-  "Rate limited",
-  "Challenged",
-  "Blocked",
-  "Routed to decoy",
-];
-const rules = [
-  "Baseline",
-  "Path review",
-  "Request burst",
-  "Verification",
-  "Sign-in protection",
-  "Isolated route",
-];
-const signals = [
-  "Routine request",
-  "Repeated access to sensitive paths",
-  "High request frequency",
-  "Challenge not completed",
-  "Multiple failed login attempts",
-  "Decoy endpoint interaction",
-];
-const titles = [
-  "Repeated sign-in failures",
-  "Unusual API request volume",
-  "Incomplete verification",
-  "Sensitive path activity",
-  "Decoy interaction",
-  "Repeated checkout requests",
-];
-const incidents = Array.from({ length: 18 }, (_, i) => ({
-  id: i,
-  title: titles[i % 6],
-  domain: domains[[0, 1, 2, 3, 0, 2][i % 6]].name,
-  status: statuses[[0, 1, 0, 2, 3, 2][i % 6]],
-  risk: risks[[0, 1, 1, 2, 2, 1][i % 6]],
-  age: [
-    4, 16, 39, 73, 96, 135, 200, 290, 340, 460, 580, 780, 900, 1300, 2300, 6400,
-    16800, 27000,
-  ][i],
-  notes: [],
-}));
-const events = Array.from({ length: 54 }, (_, i) => {
-  const inc = incidents[i % 18],
-    k = [4, 2, 3, 1, 5, 2][i % 6];
-  return {
-    id: "EV-" + (8240 - i),
-    inc: inc.id,
-    domain: inc.domain,
-    age: inc.age + Math.floor(i / 18),
-    risk: inc.risk,
-    action: actions[k],
-    rule: rules[k],
-    signal: signals[k],
-    k,
-  };
-});
-const traffic = events
-  .flatMap((e, i) => [
-    e,
-    {
-      ...e,
-      id: "RQ-" + (9875 - i),
-      k: 0,
-      action: actions[0],
-      rule: rules[0],
-      signal: signals[0],
-      risk: "Low",
-    },
-  ])
-  .map((e, i) => ({
-    ...e,
-    path: ["/", "/account", "/api/items", "/checkout", "/login", "/directory"][
-      e.k
-    ],
-    method: [3, 4].includes(e.k) ? "POST" : "GET",
-    ip: "192.0.2." + (11 + (i % 180)),
-    code: [200, 200, 429, 403, 403, 200][e.k],
-    score: [8, 42, 64, 67, 88, 73][e.k],
-  }));
-const age = (n) =>
-  n < 60
-    ? n + "m ago"
-    : n < 1440
-      ? Math.floor(n / 60) + "h ago"
-      : Math.floor(n / 1440) + "d ago";
-const stamp = (n) =>
-  new Date(Date.UTC(2026, 11, 25, 12, -n))
-    .toISOString()
-    .slice(0, 16)
-    .replace("T", " ") + " UTC";
-function done(action, target = pages[pg]) {
-  dlg.close();
-  draw();
-  toast("Simulation · " + action + (target ? " · " + target : ""));
-}
 const logo = `<svg viewBox="0 0 36 36" aria-hidden="true"><path fill="#176947" d="M2 4h7v5h5V3h8v6h5V4h7v16q0 8-16 15Q2 28 2 20Z"/><path fill="#d0f19b" d="M12 27V17h3v-3h6v3h3v10h-4v-6h-4v6Z"/></svg>`;
 function updateLoginMethodUI() {
   const method = $("#loginMethod")?.value === "recovery" ? "recovery" : "totp";
@@ -554,7 +428,7 @@ function updateLoginMethodUI() {
   if (method === "totp") {
     code.setAttribute("inputmode", "numeric");
     code.setAttribute("maxlength", "6");
-    code.setAttribute("placeholder", "123456");
+    code.setAttribute("placeholder", "6-digit code");
     code.setAttribute("autocomplete", "one-time-code");
     if (hint)
       hint.textContent =
@@ -695,7 +569,7 @@ function backendStatusLabel() {
 }
 function nav() {
   const incCount = navIncidentCount(), bs = backendStatusLabel();
-  return `<div class="brand">${logo}Lieshees</div><button class="instance" onclick="instances()">${icon("server")}<span>${esc(instance)}<small>Self-hosted</small></span>${icon("chevrons-up-down")}</button><nav aria-label="Main">${pages.map((p, i) => (({ 0: "Main", 5: "Protection", 9: "System", 14: "Resources" })[i] ? "<small>" + { 0: "Main", 5: "Protection", 9: "System", 14: "Resources" }[i] + "</small>" : "") + `<button onclick="go(${i})" ${i === pg ? 'aria-current="page"' : ""}>${icon(glyphs[i])}${p}${i === 4 && incCount ? "<b>" + incCount + "</b>" : ""}</button>`).join("")}</nav><div class="foot"><button onclick="go(9)"><i class="led${bs.bad ? " bad" : ""}"></i>${esc(bs.text)}</button><button onclick="account()">${avatar()}<span>${esc(displayName())}<small>${esc(roleLabel())}</small></span>${icon("chevrons-up-down")}</button></div>`;
+  return `<div class="brand">${logo}Lieshees</div><button class="instance" onclick="instances()">${icon("server")}<span>${esc(location.host)}<small>Self-hosted</small></span>${icon("chevrons-up-down")}</button><nav aria-label="Main">${pages.map((p, i) => (({ 0: "Main", 5: "Protection", 9: "System", 14: "Resources" })[i] ? "<small>" + { 0: "Main", 5: "Protection", 9: "System", 14: "Resources" }[i] + "</small>" : "") + `<button onclick="go(${i})" ${i === pg ? 'aria-current="page"' : ""}>${icon(glyphs[i])}${p}${i === 4 && incCount ? "<b>" + incCount + "</b>" : ""}</button>`).join("")}</nav><div class="foot"><button onclick="go(9)"><i class="led${bs.bad ? " bad" : ""}"></i>${esc(bs.text)}</button><button onclick="account()">${avatar()}<span>${esc(displayName())}<small>${esc(roleLabel())}</small></span>${icon("chevrons-up-down")}</button></div>`;
 }
 const avatar = () => `<span class="avatar">${esc(initials(displayName()))}</span>`;
 function mobile() {
@@ -705,12 +579,12 @@ function instances() {
   modal(
     "Self-hosted instance",
     pairs([
-      ["Instance", esc(instance)],
-      ["Origin", mono(location.host)],
+      ["Instance", esc(location.host)],
+      ["Origin", mono(location.origin)],
       ["Signed in as", esc(displayName()) + " · " + esc(roleLabel())],
       ["Domains loaded", liveState.domains.loaded ? liveState.domains.items.length : "—"],
       ["Connection", "Live backend (same origin)"],
-    ]) + button("Instance settings", "go(13)", "settings"),
+    ]) + button("Settings", "go(13)", "settings"),
     false,
     "Live backend · Same origin",
   );
@@ -726,8 +600,8 @@ function account() {
     ]) +
       info("Signed in to the live Lieshees backend. Use Log out to end this browser session.") +
       button("Log out", "logout()", "lock", "btn primary mt-3") +
-      button("Security and keys (prototype)", "go(11)", "key-round", "btn mt-3") +
-      button("Preferences (prototype)", "go(13)", "settings", "btn mt-3"),
+      button("Security and keys", "go(11)", "key-round", "btn mt-3") +
+      button("Settings", "go(13)", "settings", "btn mt-3"),
     true,
     "Live backend · Session",
   );
@@ -774,9 +648,9 @@ function alerts() {
     "Notifications",
     button("Open incidents", "go(4)", "layers", "result") +
       button("Manage domains", "go(1)", "globe", "result") +
-      button("Review backup settings (prototype)", "go(10)", "database", "result"),
+      button("Storage and retention", "go(10)", "database", "result"),
     true,
-    "Live data plus prototype pages",
+    "Live data and navigation",
   );
 }
 function go(i) {
@@ -802,69 +676,98 @@ function draw() {
   $("aside").innerHTML = nav();
   $("aside nav").scrollTop = scrollTop;
   const usesLiveScope = LIVE_SCOPE_PAGES.includes(pg);
-  const scopeOpts = usesLiveScope ? [all, ...liveNames()] : [all, ...names()];
+  const scopeOpts = [all, ...liveNames()];
   if (!scopeOpts.includes(scope)) scope = all;
   const isLive = LIVE_PAGES.includes(pg);
+  const unavailable = UNAVAILABLE_PAGES.includes(pg);
+  const badge = isLive
+    ? '<span class="mode-badge live">Live backend</span>'
+    : unavailable
+      ? '<span class="mode-badge unavailable">Not available yet</span>'
+      : pg === 7
+        ? '<span class="mode-badge neutral">Client-side preview</span>'
+        : '<span class="mode-badge neutral">Static reference</span>';
   $("header").innerHTML =
-    `<div class="mobile">${single("menu", "mobile()", "Navigation")}</div><div class="crumb">Gateway ${icon("chevron-right")}<strong>${pages[pg]}</strong></div><span class="sample ${isLive ? "live" : "sim"}">${isLive ? "Live backend" : "Simulation"}</span><div class="ml-auto flex gap-2 items-center">${single("search", "search()", "Search (Ctrl K)")}${pg <= 8 ? `<select aria-label="Domain scope" onchange="changeDomain(this.value)">${options(scopeOpts, scope)}</select>` : ""}${single("bell", "alerts()", "Notifications")}<button class="avatarBtn" aria-label="Account: ${esc(displayName())}" onclick="account()">${avatar()}</button></div>`;
+    `<div class="mobile">${single("menu", "mobile()", "Navigation")}</div><div class="crumb">Gateway ${icon("chevron-right")}<strong>${pages[pg]}</strong></div>${badge}<div class="ml-auto flex gap-2 items-center">${single("search", "search()", "Search (Ctrl K)")}${usesLiveScope ? `<select aria-label="Domain scope" onchange="changeDomain(this.value)">${options(scopeOpts, scope)}</select>` : ""}${single("bell", "alerts()", "Notifications")}<button class="avatarBtn" aria-label="Account: ${esc(displayName())}" onclick="account()">${avatar()}</button></div>`;
   const sub = [
     "Protected domains and recent activity across your gateway.",
     "Manage origins, verification and protection modes.",
-    "Explore sample requests and gateway decisions.",
+    "Traffic telemetry is not collected by the backend yet.",
     "Investigate signals that triggered a rule.",
     "Review related events and document your findings.",
     "Manage domain rules and review version changes.",
-    "Shared IP addresses and legitimate integrations can be affected by overly strict rules.",
-    "Offer a short, optional puzzle when a request needs additional review.",
-    "Observe selected interactions in isolated environments with synthetic content.",
+    "Rate-limit rule management is not implemented yet.",
+    "Client-side practice puzzle for reviewing the planned challenge flow.",
+    "Decoy environments are not implemented yet.",
     "Request processing, monitoring and resource usage.",
-    "Manage event history and backup preferences.",
-    "Review identity, secret storage and transport controls.",
+    "Storage usage, backups and retention settings are not exposed yet.",
+    "Key inventory, rotation and transport configuration are not exposed yet.",
     "Administrative activity on this instance.",
-    "Preferences for this self-hosted instance.",
+    "Instance preferences are not exposed by the backend yet.",
     "A quick guide to operating the gateway.",
     "Guidance for exploring the dashboard.",
   ];
-  const action = [0, 2].includes(pg)
-    ? `<label class="range">${icon("calendar-days")}<select aria-label="Time range" onchange="range=this.value;limit=10;draw()">${options(ranges, range)}</select></label>`
-    : {
-        1: button("Add domain", "domainForm()", "plus", "btn primary"),
-        5: button("Create policy draft", "policyForm()", "plus", "btn primary"),
-        6: button("Create rule", "rateForm()", "plus", "btn primary"),
-      }[pg] || "";
-  const sim = !isLive;
+  const action =
+    pg === 1
+      ? button("Add domain", "domainForm()", "plus", "btn primary")
+      : pg === 5
+        ? button("Create policy draft", "policyForm()", "plus", "btn primary")
+        : "";
+  const banner = unavailable
+    ? `<div class="unavailable-banner" role="note">${icon("circle-alert")}<span>Not implemented yet · this page has no backend data or controls yet.</span></div>`
+    : "";
   $("main").innerHTML =
     `<div class="pagehead"><div><h1>${pages[pg]}</h1><p>${sub[pg]}</p></div>${action}</div>` +
-    (sim ? `<div class="sim-banner" role="note">${icon("circle-alert")}<span>Local prototype simulation · this page is not backed by the live backend API yet.</span></div>` : "") +
-    `<div id="view"></div><footer>Live backend API: Domains, Policies, Security events, Incidents, Audit logs and Health. Local prototype simulation: Traffic chart, Rate limiting, Dungeon challenge, Decoy environments, Storage, Security and keys, Settings, Documentation and Help.</footer>`;
-  [
+    banner +
+    `<div id="view"></div><footer>Backend data: Overview, Domains, Policies, Security events, Incidents, System health and Audit logs. Client-side practice preview: Dungeon challenge. Not implemented yet: Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys and Settings. Documentation and Help are static guidance.</footer>`;
+  const render = [
     overview,
     domainPage,
-    trafficPage,
+    () =>
+      unavailablePage(
+        "Traffic telemetry",
+        "Traffic telemetry is not available yet — the backend does not collect per-request traffic data. Request charts and request tables will appear here once telemetry ingestion exists.",
+      ),
     eventsPage,
     incidentPage,
     policyPage,
-    ratePage,
+    () =>
+      unavailablePage(
+        "Rate limiting",
+        "Rate limiting is not available yet — the backend does not provide rate-limit rule storage or enforcement. No rules are configured or applied from this dashboard.",
+      ),
     dungeon,
-    decoys,
+    () =>
+      unavailablePage(
+        "Decoy environments",
+        "Decoy environments are not available yet — the backend does not implement decoy templates, isolation controls or interaction telemetry.",
+      ),
     health,
-    storage,
-    security,
+    () =>
+      unavailablePage(
+        "Storage and retention",
+        "Storage and retention settings are not available yet — the backend does not expose storage usage, backup status or retention configuration.",
+      ),
+    () =>
+      unavailablePage(
+        "Security and keys",
+        "Security and key management is not available yet — the backend does not expose key inventory, rotation or TLS configuration through this dashboard.",
+      ),
     audit,
-    settings,
+    () =>
+      unavailablePage(
+        "Settings",
+        "Instance settings are not available yet — the backend does not expose instance preferences or configuration. Account and session details are available from the account menu.",
+      ),
     docs,
     help,
-  ][pg]();
+  ];
+  render[pg]();
 }
 const view = (h) => ($("#view").innerHTML = h);
-const period = () => [60, 1440, 10080, 43200][ranges.indexOf(range)];
-const inScope = (x) => selected(x.domain) && x.age <= period();
-const factor = () =>
-  [0.047, 1, 7.23, 29.6][ranges.indexOf(range)] *
-  domains.reduce(
-    (s, d, i) => s + (selected(d.name) ? [0.48, 0.28, 0.18, 0.06][i] || 0 : 0),
-    0,
-  );
+function unavailablePage(title, message) {
+  view(box(title, emptyBox(message)));
+}
 function metrics(list) {
   return (
     '<div class="stats">' +
@@ -873,134 +776,6 @@ function metrics(list) {
       .join("") +
     "</div>"
   );
-}
-// Sample volumes by domain. Distribute each total across chart intervals.
-function volumes() {
-  const factorTime = [0.047, 1, 7.23, 29.6][ranges.indexOf(range)];
-  const sum = (values) =>
-    domains.reduce(
-      (v, d, i) =>
-        v + (selected(d.name) ? Math.round((values[i] || 0) * factorTime) : 0),
-      0,
-    );
-  const requests = sum([599352, 349622, 224757, 74919]),
-    review = sum(domains.map((d) => d.events)),
-    blocked = sum([240, 90, 46, 0]);
-  return [requests - review - blocked, review, blocked, sum([541, 301, 0, 0])];
-}
-let samples = [];
-function chart() {
-  const vals = [
-    22, 24, 20, 18, 21, 19, 19, 24, 28, 25, 34, 32, 41, 46, 38, 35, 45, 56, 52,
-    48, 57, 54, 65, 82, 70, 59, 62, 53, 45, 50, 43, 37, 39, 43, 56, 51, 60, 66,
-    61, 55, 49, 53, 46, 50, 42, 36, 40, 34,
-  ];
-  const mult = factor(),
-    shift = ranges.indexOf(range) * 3 + Math.max(0, names().indexOf(scope)) * 4;
-  let sets = [0, 1, 2].map((k) =>
-    vals.map((_, i) => {
-      let v = vals[(i + shift) % 48];
-      return mult
-        ? k === 0
-          ? v
-          : k === 1
-            ? Math.max(4, v * 0.16 + Math.sin(i) * 2)
-            : v * 0.045
-        : 0;
-    }),
-  );
-  const totals = volumes();
-  samples = sets.map((a, j) => {
-    let accumulated = 0,
-      previous = 0;
-    const sum = a.reduce((n, v) => n + v, 0) || 1;
-    return a.map((v) => {
-      accumulated += v;
-      const running = Math.round((accumulated * totals[j]) / sum),
-        value = running - previous;
-      previous = running;
-      return value;
-    });
-  });
-  const left = Math.max(
-    1000,
-    Math.ceil(Math.max(...samples[0]) / 4000 / 0.86) * 4000,
-  );
-  const right = Math.max(
-    4,
-    Math.ceil(Math.max(...samples[1], ...samples[2]) / 2) * 4,
-  );
-  sets = samples.map((a, j) => a.map((v) => (v * 100) / (j ? right : left)));
-  const labels = [
-    ["11:00", "11:10", "11:20", "11:30", "11:40", "11:50", "12:00"],
-    ["12:00", "16:00", "20:00", "00:00", "04:00", "08:00", "12:00"],
-    ["Dec 19", "20", "21", "22", "23", "24", "25"],
-    ["Nov 25", "30", "Dec 5", "10", "15", "20", "25"],
-  ][ranges.indexOf(range)];
-  const colors = ["#16825b", "#ce8a28", "#bd5150"],
-    scale = left / 100000;
-  const paths = sets.map((a) =>
-    a
-      .map((v, i) => (i ? "L" : "M") + (i * 800) / 47 + " " + (100 - v))
-      .join(" "),
-  );
-  return box(
-    "Traffic overview",
-    `<p class="sample-note">Sample chart · illustrative fixed snapshot, not live traffic.</p><div class="legend">${["Normal", "Needs review", "Blocked"].map((n, i) => `<span><i style="background:${colors[i]}"></i>${n}</span>`).join("")}</div><small class="units">Left axis · Normal &nbsp; / &nbsp; Right axis · Review and blocked</small><div class="plot" tabindex="0" role="img" aria-label="Sample request volume. Use left or right arrow for values." onkeydown="chartKey(event)" onpointermove="inspectChart(event)" onpointerleave="hideTip()" onblur="hideTip()">
-${[100, 75, 50, 25, 0].map((v) => `<div class="gridline" style="bottom:${v}%"><small>${v ? +(v * scale).toFixed(2) + "k" : 0}</small><small class="rhs">${count((v * right) / 100)}</small></div>`).join("")}
-<svg viewBox="0 0 800 100" preserveAspectRatio="none"><defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="#79cca1" stop-opacity=".45"/><stop offset="1" stop-color="#79cca1" stop-opacity=".04"/></linearGradient></defs><path d="${paths[0]} L800 100H0Z" fill="url(#area)"/>${paths.map((p, i) => `<path d="${p}" fill="none" stroke="${colors[i]}" stroke-width="${i ? 1.7 : 2.3}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
-<div class="axis">${labels.map((s) => "<small>" + s + "</small>").join("")}</div><div id="tip" role="status" hidden></div></div>`,
-    pg === 0
-      ? button("View traffic", "go(2)", "arrow-up-right", "link")
-      : info(range),
-    "chart",
-  );
-}
-let cursor = 0;
-function hideTip() {
-  $("#tip").hidden = true;
-}
-function chartKey(e) {
-  if (!["ArrowRight", "ArrowLeft"].includes(e.key)) return;
-  e.preventDefault();
-  cursor = Math.max(
-    0,
-    Math.min(47, cursor + (e.key === "ArrowRight" ? 1 : -1)),
-  );
-  inspectChart();
-}
-function inspectChart(e) {
-  let r = $(".plot").getBoundingClientRect();
-  if (e)
-    cursor = Math.max(
-      0,
-      Math.min(47, Math.round(((e.clientX - r.left) / r.width) * 47)),
-    );
-  const t = $("#tip");
-  t.hidden = false;
-  t.style.left =
-    Math.max(0, Math.min(r.width - 165, (cursor / 47) * r.width)) + "px";
-  t.innerHTML =
-    stamp(Math.round(period() * (1 - cursor / 47))) +
-    samples
-      .map(
-        (series, j) =>
-          "<br>" +
-          ["Normal", "Review", "Blocked"][j] +
-          " · " +
-          count(series[cursor]),
-      )
-      .join("");
-}
-function keep() {
-  let trees = "";
-  for (let i = 0; i < 23; i++) {
-    const x = i * 8,
-      h = 6 + (i % 4) * 3,
-      y = 34 - Math.round(4 * Math.cos(i / 3));
-    trees += `<path fill="${i % 2 ? "#6b945c" : "#477a54"}" d="M${x} ${y}v-4h-3v-3h1v-4h1v-${h / 3}h2v${h / 3}h1v4h1v3h-2v4Z"/>`;
-  }
-  return `<svg class="art" viewBox="0 0 180 36" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true"><circle cx="129" cy="15" r="10" fill="#e6f2ac"/><path fill="#dfebd6" d="M0 18h15v-3h15v4h14v4h14v-5h8v-4h8v4h20v6h20v-4h20v-4h16v-3h11v4h19v19H0Z"/><path fill="#aaca87" d="M0 19h12v4h16v4h9v2h85v-5h16v-3h18v-3h24v18H0Z"/>${trees}<path fill="#244f3a" d="M0 27h25v4h22v-3h19v-3h9V11h3v3h3v-3h3v8h3V7h3v3h3V7h2v12h3v-8h3v3h3v-3h3v14h12v3h11v3h25v-4h25v9H0Z"/><path fill="#c9ed8a" d="M87 30V22h2v-2h4v2h2v8h5v3h7v3H85v-3h5v-3ZM79 18h2v4h-2zM101 18h2v4h-2z"/><path fill="#176947" d="M90 8V0h9v3h-8v5Z"/></svg>`;
 }
 function domainHost(id) {
   if (!id) return "—";
@@ -1166,9 +941,15 @@ function overview() {
             : "No domains yet. Add and verify a domain to start.",
         );
   } else domainsHtml = loadingBox("protected domains");
+  const trafficEmpty = box(
+    "Traffic telemetry",
+    emptyBox(
+      "Traffic telemetry is not available yet — the backend does not collect per-request traffic data.",
+    ),
+  );
   view(
     liveTop +
-      `<div class="overview">${chart()}${status}</div>` +
+      `<div class="overview">${trafficEmpty}${status}</div>` +
       (!hidden && pendingDomains.length
         ? `<div class="attention">${icon("triangle-alert")}<span>${pendingDomains.length} domain${pendingDomains.length > 1 ? "s are" : " is"} pending DNS verification.</span>${button("Review", "go(1)", "", "link")}${single("x", "hidden=true;store('notice','1');draw()", "Dismiss notice")}</div>`
         : "") +
@@ -1468,85 +1249,6 @@ function domainForm(id = "") {
     if (created) showVerificationModal(created);
   });
 }
-const eventFilters = {
-  risk: ["severities", risks],
-  rule: ["rules", rules.slice(1)],
-  action: ["actions", actions.slice(1)],
-};
-function trafficPage() {
-  list(
-    "Request samples",
-    traffic.filter(inScope),
-    { action: ["actions", actions] },
-    (rows) =>
-      table(
-        [
-          "Time",
-          "Domain",
-          "Method",
-          "Path",
-          "Source IP",
-          "Code",
-          "Decision",
-          "Risk",
-          "Details",
-        ],
-        rows.map((x) => {
-          const fn = "requestDetail(" + traffic.indexOf(x) + ")";
-          return [
-            [
-              age(x.age),
-              mono(x.domain),
-              x.method,
-              mono(x.path),
-              mono(x.ip),
-              x.code,
-              tag(x.action),
-              x.score,
-              single("chevron-right", fn, "Request details"),
-            ],
-            fn,
-          ];
-        }),
-      ),
-    chart(),
-  );
-}
-function requestDetail(i) {
-  const x = traffic[i];
-  modal(
-    "Request summary",
-    pairs([
-      ["Time", stamp(x.age)],
-      ["Domain", mono(x.domain)],
-      ["Request", mono(x.method + " " + x.path)],
-      ["Source", mono(x.ip)],
-      ["HTTP status", x.code],
-      ["Risk score", x.score + "/100"],
-      ["Signal", x.signal],
-      ["Policy", x.rule + " · v12"],
-      ["Decision", tag(x.action)],
-    ]) +
-      info(
-        [
-          "No matching restriction in the sample policy.",
-          "Monitoring recorded the request without enforcing a restriction.",
-          "The sample request limit was exceeded.",
-          "The rule requested an additional check.",
-          "Repeated failures met the temporary block threshold.",
-          "The sample route was isolated for observation.",
-        ][x.k],
-      ) +
-      (x.k
-        ? button(
-            "Related event · " + x.id,
-            "eventDetail(" + events.findIndex((y) => y.id === x.id) + ")",
-            "arrow-right",
-          )
-        : info("No related event.")),
-    true,
-  );
-}
 function liveListView(key, title, rows, filterDefs, headers, rowFn, emptyText, topHtml = "") {
   const s = liveState[key];
   if (!s.loaded && s.loading) {
@@ -1652,29 +1354,6 @@ function liveEventDetail(id) {
     "Live backend · Read-only",
   );
 }
-function eventDetail(i) {
-  const x = events[i];
-  modal(
-    "Event " + x.id,
-    pairs([
-      ["Timestamp", stamp(x.age)],
-      ["Domain", mono(x.domain)],
-      ["Risk", tag(x.risk)],
-      ["Rule", x.rule],
-      ["Decision", tag(x.action)],
-      ["Policy", "Version 12"],
-      ["Signal", x.signal],
-    ]) +
-      notice("Signals alone do not prove malicious intent.") +
-      button(
-        "Related incident · INC-" + (410 + x.inc),
-        "incident(" + x.inc + ")",
-        "layers",
-        "btn mt-4",
-      ),
-    true,
-  );
-}
 function incidentPage() {
   ensureDeps();
   const s = liveState.incidents;
@@ -1723,64 +1402,6 @@ function liveIncidentDetail(id) {
     "Live backend · Read-only",
   );
 }
-function incident(i) {
-  const x = incidents[i],
-    ev = events.filter((e) => e.inc === i),
-    e = ev[0];
-  modal(
-    x.title,
-    mono("INC-" + (410 + i) + " · " + x.domain) +
-      pairs([
-        ["Observed behavior", e.signal],
-        ["Interpretation", "Pattern matches " + e.rule.toLowerCase() + "."],
-        ["Confidence", "Moderate · intent unknown"],
-        ["Action taken", tag(e.action)],
-        [
-          "Review steps",
-          "Compare timing with expected user activity and known integrations.",
-        ],
-      ]) +
-      "<h3>Evidence timeline</h3>" +
-      ev
-        .reverse()
-        .map((y) =>
-          button(
-            age(y.age) + " · " + y.id + " · " + y.action,
-            "eventDetail(" + events.indexOf(y) + ")",
-            "clock",
-            "result",
-          ),
-        )
-        .join("") +
-      "<h3>Analyst notes</h3>" +
-      x.notes.map((s) => info(esc(s))).join("") +
-      form(
-        pick("status", "Status", statuses, x.status) +
-          field("note", "Add note", "", "text", 'maxlength="400"'),
-        "Save review",
-      ) +
-      button(
-        "Mark as false positive",
-        `$('#dialogForm select').value='False positive';$('#dialogForm').requestSubmit()`,
-        "",
-        "link mt-4",
-      ),
-    true,
-  );
-  bind((v) => {
-    x.status = v.status;
-    if (v.note.trim()) x.notes.push(v.note);
-    done("Incident reviewed", "INC-" + (410 + i));
-  });
-}
-const defensive = [
-  "Allow",
-  "Observe",
-  "Rate limit",
-  "Challenge",
-  "Temporary block",
-  "Route to decoy",
-];
 const warning = () =>
   notice(
     "Changes can affect legitimate visitors. Review and test policies before publishing.",
@@ -1999,145 +1620,6 @@ async function policyAction(id, action) {
     );
   }
 }
-const limits = [
-  {
-    domain: names()[0],
-    path: "/login",
-    threshold: 12,
-    window: 60,
-    action: "Challenge",
-    enabled: "on",
-    exceptions: "Trusted integrations",
-  },
-  {
-    domain: names()[1],
-    path: "/api/items",
-    threshold: 120,
-    window: 60,
-    action: "Rate limit",
-    enabled: "on",
-    exceptions: "None",
-  },
-];
-function ratePage() {
-  const rows = limits.filter((x) => selected(x.domain));
-  view(
-    box(
-      "Rate limits",
-      table(
-        [
-          "Domain",
-          "Endpoint",
-          "Threshold",
-          "Window",
-          "Decision",
-          "Exceptions",
-          "Status",
-          "",
-        ],
-        rows.map((x) => [
-          [
-            mono(x.domain),
-            mono(x.path),
-            x.threshold + " requests",
-            x.window + " s",
-            x.action,
-            esc(x.exceptions || "None"),
-            tag(x.enabled ? "Enabled" : "Disabled"),
-            button(
-              "Edit",
-              "rateForm(" + limits.indexOf(x) + ")",
-              "pencil",
-              "link",
-            ),
-          ],
-        ]),
-      ),
-    ) +
-      box(
-        "Simulation preview",
-        info(
-          "UI demonstration · Counts within one rule window, without exceptions.",
-        ) +
-          (rows.length
-            ? form(
-                pick(
-                  "rule",
-                  "Rule",
-                  rows.map((x, i) => i + 1 + " · " + x.domain + x.path),
-                ) + num("requests", "Sample request count", 30, 0),
-                "Simulate",
-              ) + '<p class="info" id="result" role="status"></p>'
-            : info("Create a rule for this domain.")),
-        "",
-        "narrow",
-      ),
-  );
-  if (rows.length)
-    bind((v) => {
-      const x = rows[parseInt(v.rule) - 1];
-      $("#result").textContent =
-        "Sample decision · " +
-        (x.enabled && +v.requests > +x.threshold ? x.action : "Allow") +
-        " within " +
-        x.window +
-        " seconds.";
-    });
-}
-function rateForm(i = -1) {
-  const x = limits[i] || {
-    domain: scope,
-    path: "/",
-    threshold: 60,
-    window: 60,
-    enabled: true,
-  };
-  modal(
-    "Rate-limit rule",
-    form(
-      domainPick(x.domain) +
-        field("path", "Endpoint", x.path, "text", 'required pattern="/.*"') +
-        num("threshold", "Requests", x.threshold) +
-        num("window", "Time window in seconds", x.window) +
-        pick("action", "Action", defensive.slice(1, 5), x.action) +
-        field(
-          "exceptions",
-          "Exceptions",
-          x.exceptions,
-          "text",
-          'maxlength="160"',
-        ) +
-        toggle("enabled", "Rule enabled", !!x.enabled),
-      "Save rule",
-    ),
-  );
-  bind((v) => {
-    if (i < 0) limits.push(v);
-    else limits[i] = v;
-    scope = v.domain;
-    done("Rate rule saved", v.path);
-  });
-}
-let challenge = {
-  enabled: true,
-  scope: [names()[0], names()[1]],
-  expiry: 180,
-  attempts: 3,
-  difficulty: "Easy",
-  variant: "auto",
-  reduced: true,
-  alt: "Manual review",
-  after: "Observe",
-};
-const checks = (arr) =>
-  "<fieldset><legend>Applicable domains</legend>" +
-  names()
-    .map(
-      (n) =>
-        `<label class="switch"><input name="sites" type="checkbox" value="${esc(n)}" ${arr.includes(n) ? "checked" : ""}>${esc(n)}</label>`,
-    )
-    .join("") +
-  "</fieldset>";
 let dungeonMap = null,
   dungeonPlay = null,
   dungeonFeedback = "";
@@ -2263,7 +1745,7 @@ function newDungeonPreview(difficulty, variant) {
 }
 function newDungeon() {
   if (!dungeonMap) {
-    newDungeonPreview(challenge.difficulty, challenge.variant);
+    newDungeonPreview("Easy", "auto");
     return;
   }
   newDungeonPreview(dungeonMap.difficulty, dungeonMap.requestedVariant);
@@ -2279,75 +1761,27 @@ function previewDungeonFromForm(form) {
   const difficulty = form.elements.difficulty;
   const variant = form.elements.variant;
   newDungeonPreview(
-    difficulty ? difficulty.value : challenge.difficulty,
-    variant ? variant.value : challenge.variant,
+    difficulty ? difficulty.value : "Easy",
+    variant ? variant.value : "auto",
   );
 }
 function dungeon() {
-  let x = challenge,
-    applies = names().slice(0, 2).filter(selected),
-    n = applies.reduce(
-      (a, d) => a + ([642, 358, 0, 0][names().indexOf(d)] || 0),
-      0,
-    );
-  const difficultyValue =
-    x.difficulty === "Standard" ? "Standard" : "Easy";
-  const variantValue = LiesheesDungeon.variants.some((v) => v.id === x.variant)
-    ? x.variant
-    : "auto";
   view(
-    metrics([
-      ["Shown", n, "castle"],
-      ["Completion", n ? "84.2%" : "—", "circle-check"],
-      ["Abandonment", n ? "15.8%" : "—", "clock"],
-      ["Alternative uses", Math.round(n * 0.064), "route"],
-    ]) +
-      notice(
-        "A completed challenge is one signal, not proof that a visitor is human. Accessible alternatives must remain available.",
-      ) +
-      '<div class="duo">' +
-      box(
-        "Challenge settings",
-        info(
-          "Enabled on " +
-            (x.enabled
-              ? esc(x.scope.join(", ") || "no domains")
-              : "no domains") +
-            " · Metrics show historical samples.",
-        ) +
-          form(
-            toggle("enabled", "Enable challenge", !!x.enabled) +
-              checks(x.scope) +
-              num("expiry", "Session expiry in seconds", x.expiry, 30, 3600) +
-              num("attempts", "Maximum attempts", x.attempts, 1, 10) +
-              pick(
-                "difficulty",
-                "Difficulty",
-                ["Easy", "Standard"],
-                difficultyValue,
-              ) +
-              variantPick(variantValue) +
-              toggle("reduced", "Reduce motion", !!x.reduced) +
-              pick(
-                "alt",
-                "Accessible alternative",
-                ["Manual review", "Text confirmation"],
-                x.alt,
-              ) +
-              pick(
-                "after",
-                "After expiration",
-                ["Observe", "Offer alternative", "Rate limit"],
-                x.after,
-              ),
-          ),
-        tag(x.enabled ? "Enabled" : "Disabled"),
+    notice(
+      "A completed challenge is one signal, not proof that a visitor is human. Accessible alternatives must remain available.",
+    ) +
+      info(
+        "This page is a client-side practice preview. The backend does not issue challenges, verify completion, or enforce challenge rules yet, so nothing configured here is sent to the gateway.",
       ) +
       box(
-        "Dungeon preview",
-        info(
-          "Move the knight to the flag using the arrow keys or buttons. Each layout is generated from a seed; use New layout for a fresh seed or Restart position to try the same layout again. No time limit or sound. This preview does not verify visitors.",
-        ) +
+        "Practice controls",
+        '<form id="editForm">' +
+          pick("difficulty", "Difficulty", ["Easy", "Standard"], "Easy") +
+          variantPick("auto") +
+          "</form>" +
+          info(
+            "Move the knight to the flag using the arrow keys or buttons. Each layout is generated from a seed in your browser; use New layout for a fresh seed or Restart position to try the same layout again. No time limit or sound.",
+          ) +
           '<div id="maze" tabindex="0" role="group" aria-label="Practice dungeon. Use arrow keys." aria-describedby="dungeonMeta feedback"></div>' +
           '<p id="dungeonMeta" class="dungeon-meta"></p>' +
           '<div class="dungeon-controls">' +
@@ -2359,26 +1793,9 @@ function dungeon() {
           button("New layout", "newDungeon()", "refresh-cw") +
           button("Restart position", "restartDungeon()", "history") +
           "</div>" +
-          '<p id="feedback" class="dungeon-feedback" aria-live="polite"></p>' +
-          button(
-            "Use alternative · " + x.alt,
-            "alternative()",
-            "user",
-            "btn mt-4",
-          ),
-      ) +
-      "</div>",
+          '<p id="feedback" class="dungeon-feedback" aria-live="polite"></p>',
+      ),
   );
-  bind((v, f) => {
-    v.scope = f.getAll("sites");
-    if (v.enabled && !v.scope.length) throw Error("Select a domain first.");
-    v.difficulty = v.difficulty === "Standard" ? "Standard" : "Easy";
-    v.variant = LiesheesDungeon.variants.some((item) => item.id === v.variant)
-      ? v.variant
-      : "auto";
-    challenge = v;
-    done("Challenge configuration updated");
-  });
   const editForm = $("#editForm");
   if (editForm && editForm.elements) {
     ["difficulty", "variant"].forEach((name) => {
@@ -2386,7 +1803,7 @@ function dungeon() {
       if (control) control.onchange = () => previewDungeonFromForm(editForm);
     });
   }
-  newDungeonPreview(challenge.difficulty, challenge.variant);
+  newDungeonPreview("Easy", "auto");
   const maze = $("#maze");
   if (maze) {
     maze.onkeydown = (e) => {
@@ -2414,124 +1831,9 @@ function move(i) {
   dungeonFeedback = dungeonStepMessage(result);
   renderDungeon();
 }
-function alternative() {
-  modal(
-    challenge.alt,
-    info("Skip the maze in this sample session. No real verification occurs.") +
-      button(
-        challenge.alt === "Manual review"
-          ? "Request sample review"
-          : "Confirm sample visit",
-        `dlg.close();$('#feedback').textContent='Alternative path demonstrated.'`,
-        "check",
-        "btn primary",
-      ),
-  );
-}
-const templates = [
-  "Fake admin page",
-  "Synthetic API",
-  "Example file directory",
-  "Synthetic configuration page",
-];
-const decoy = templates.map((name, i) => ({
-  name,
-  domain: names()[i],
-  enabled: i === 0,
-  timeout: 120,
-  cpu: 10,
-  memory: 128,
-}));
-function decoys() {
-  const ds = decoy.filter((x) => selected(x.domain));
-  view(
-    notice(
-      "Decoys must not contain production data, real credentials, or unrestricted access to internal services.",
-    ) +
-      box(
-        "Environment templates",
-        table(
-          [
-            "Template",
-            "Domain",
-            "Status",
-            "CPU budget",
-            "Memory",
-            "Timeout",
-            "",
-          ],
-          ds.map((d) => [
-            [
-              d.name,
-              mono(d.domain),
-              tag(d.enabled ? "Enabled" : "Disabled"),
-              d.cpu + "%",
-              d.memory + " MB",
-              d.timeout + " s",
-              button(
-                "Configure",
-                "decoyForm(" + decoy.indexOf(d) + ")",
-                "settings",
-                "link",
-              ),
-            ],
-          ]),
-        ),
-      ) +
-      box(
-        "Isolation health",
-        pairs([
-          ["Isolation", tag("Healthy")],
-          ["Outbound network", "Denied"],
-          ["Internal services", "Inaccessible"],
-          ["Content", "Synthetic only"],
-        ]),
-      ) +
-      box(
-        "Recent interactions",
-        table(
-          ["Time", "Template", "Domain", "Session duration"],
-          events
-            .filter((e) => e.k === 5 && selected(e.domain))
-            .slice(0, 5)
-            .map((x) => [
-              [age(x.age), templates[0], mono(x.domain), 18 + x.inc + " s"],
-            ]),
-        ),
-      ),
-  );
-}
-function decoyForm(i) {
-  const d = decoy[i];
-  modal(
-    d.name,
-    form(
-      toggle("enabled", "Enable environment", d.enabled) +
-        domainPick(d.domain) +
-        num("cpu", "CPU budget (%)", d.cpu, 1, 100) +
-        num("memory", "Memory (MB)", d.memory, 32, 4096) +
-        num("timeout", "Session timeout (s)", d.timeout, 10, 900) +
-        info("Outbound traffic stays disabled."),
-    ),
-  );
-  bind((v) => {
-    Object.assign(d, v);
-    d.enabled = !!v.enabled;
-    scope = all;
-    done("Decoy settings saved", d.name);
-  });
-}
-let scenario = 0;
-const warnings = [
-  "Normal operation",
-  "Queue nearing capacity",
-  "Storage running low",
-  "Backend temporarily unavailable",
-  "Previously validated policy",
-];
 function health() {
   ensureDeps();
-  const ready = liveState.ready, met = liveState.metrics, s = scenario;
+  const ready = liveState.ready, met = liveState.metrics;
   let readyHtml;
   if (!ready.loaded && ready.loading) readyHtml = loadingBox("backend readiness");
   else if (!ready.loaded && ready.error)
@@ -2575,136 +1877,6 @@ function health() {
         "Live metrics · /api/v1/metrics",
         metricsHtml,
         single("refresh-cw", "loadMetrics(true)", "Refresh metrics"),
-      ) +
-      box(
-        "Prototype scenario preview · simulation",
-        notice(
-          "Simulation only. The warning scenarios, CPU/memory/disk figures and process list below are sample values, not live backend data.",
-        ) +
-          info("Select a warning to preview its impact on this panel only.") +
-          `<select aria-label="Preview warning" onchange="scenario=this.selectedIndex;health()">${options(warnings, warnings[s])}</select>` +
-          (s
-            ? notice(
-                [
-                  "",
-                  "Monitoring may lag. Requests continue.",
-                  "New event writes may fail. Request processing continues.",
-                  "Monitoring and changes unavailable. Guard continues with the last validated policy.",
-                  "Requests use older rules. New policy changes are delayed.",
-                ][s],
-              )
-            : ""),
-      ) +
-      metrics([
-        ["CPU usage (sample)", "18%", "gauge"],
-        ["Memory (sample)", "416 MB", "server"],
-        ["Disk usage (sample)", s === 2 ? "94%" : "38%", "database"],
-        ["Dropped events (sample)", s === 1 ? "17" : "0", "activity"],
-      ]) +
-      '<div class="duo">' +
-      box(
-        "Processes (sample)",
-        pairs([
-          ["Guard", tag("Operational")],
-          ["Backend", tag(s === 3 ? "Unavailable" : "Operational")],
-          ["SQLite", tag(s === 2 ? "Warning" : "Healthy")],
-          ["Policy", "Version " + ([3, 4].includes(s) ? version - 1 : version)],
-          ["Queue depth", s === 1 ? "960 / 1,000" : "12 / 1,000"],
-          ["Last restart", "6 days ago"],
-        ]),
-      ) +
-      box(
-        "Recent system events (sample)",
-        pairs([
-          ["Now", warnings[s]],
-          ["2 min ago", "Storage check completed"],
-          ["48 min ago", "Policy validated"],
-          ["6 days ago", "Guard restarted"],
-        ]),
-      ) +
-      "</div>",
-  );
-}
-let retention = { events: 30, audit: 90, mask: true, backup: false };
-function storage() {
-  const x = retention;
-  view(
-    notice(
-      "SQLite files are not automatically encrypted. Configure host storage protection and encrypted backups as appropriate.",
-    ) +
-      '<div class="duo">' +
-      box(
-        "Database",
-        pairs([
-          ["Engine", "SQLite"],
-          ["Database file", tag("Healthy")],
-          ["Usage", "3.8 GB / 10 GB"],
-          ["Backup schedule", tag(x.backup ? "Configured" : "Not configured")],
-          ["Last backup", "None recorded"],
-        ]) + button("Restore documentation", "go(14)", "book-open", "link"),
-      ) +
-      box(
-        "Data retention",
-        form(
-          num("events", "Event history (days)", x.events, 1, 3650) +
-            num("audit", "Audit logs (days)", x.audit, 1, 3650) +
-            toggle("mask", "Mask source addresses in archives", x.mask) +
-            toggle("backup", "Schedule sample backups", x.backup) +
-            info("Request bodies and credentials are excluded."),
-        ),
-      ) +
-      "</div>",
-  );
-  bind((v) => {
-    retention = v;
-    done("Retention settings changed");
-  });
-}
-function security() {
-  view(
-    box(
-      "Administrator and keys",
-      pairs([
-        ["Administrator authentication", tag("Configured")],
-        ["MFA", tag("Requires review")],
-        ["Secret storage", tag("Configured")],
-        ["Key identifier", mono("demo-key-04")],
-        ["Key rotation", tag("Requires review")],
-        ["Backup protection", tag("Not configured")],
-        ["TLS termination", "Local reverse proxy"],
-      ]),
-    ) +
-      box(
-        "Cryptographic inventory",
-        table(
-          ["Control", "Purpose", "Status"],
-          [
-            [
-              "Password hashing",
-              "Verify passwords without recovering them",
-              "Configured",
-            ],
-            [
-              "Secret encryption",
-              "Protect values that must be retrieved",
-              "Configured",
-            ],
-            ["TLS", "Protect data in transit", "Configured"],
-            [
-              "Release signatures",
-              "Verify update authenticity",
-              "Requires review",
-            ],
-            [
-              "Post-quantum readiness",
-              "Review protocol compatibility",
-              "Planned",
-            ],
-          ].map(([a, b, c]) => [[a, b, tag(c)]]),
-        ),
-      ) +
-      notice(
-        "Post-quantum support depends on the selected protocol, library, configuration, and the capabilities of both sides of a connection.",
       ),
   );
 }
@@ -2761,42 +1933,6 @@ function liveAuditDetail(id) {
     "Live backend · Read-only",
   );
 }
-function settings() {
-  const u = authState.user || {};
-  view(
-    notice(
-      "Local prototype settings. Instance label and notice preference are stored only in this browser; they are not sent to the backend.",
-    ) +
-      '<div class="duo">' +
-      box(
-        "Local instance",
-        form(
-          field(
-            "instance",
-            "Instance label",
-            instance,
-            "text",
-            'required maxlength="25"',
-          ) +
-            toggle("notices", "Show overview notice", !hidden),
-        ),
-      ) +
-      box(
-        "Signed-in account",
-        table(
-          ["Username", "Role"],
-          [[[esc(u.username || "—"), esc(roleLabel())]]],
-        ) + info("Administrator accounts are managed by the backend CLI, not from this dashboard."),
-      ) +
-      "</div>",
-  );
-  bind((v) => {
-    instance = v.instance.trim();
-    hidden = !v.notices;
-    store("notice", +hidden);
-    done("Preferences updated");
-  });
-}
 function docs() {
   view(
     box(
@@ -2819,8 +1955,12 @@ function docs() {
           "In a separate environment, verify the backup source and integrity. Stop writes, preserve the current state and restore a consistent SQLite backup using the supported tools. Check database integrity, policy version and administrator access before resuming service. No restore is executed here.",
         ],
         [
-          "Simulated pages",
-          "Traffic charts, Rate limiting, Dungeon challenge, Decoy environments, Storage and retention, Security and keys, Settings, Documentation and Help are local prototypes. Their data and actions remain in this tab and are not sent to the backend.",
+          "Not implemented pages",
+          "Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys and Settings are not backed by the backend yet. They render an honest unavailable state with no data or controls. Dungeon challenge is a client-side algorithmic practice preview and does not verify visitors or change gateway policy.",
+        ],
+        [
+          "Static guidance",
+          "Documentation and Help are static explanatory pages. They do not display or collect gateway data.",
         ],
       ]
         .map(([a, b]) => "<h3>" + a + "</h3>" + info(b))
@@ -2833,7 +1973,7 @@ function help() {
     box(
       "Using this dashboard",
       info(
-        "Press Ctrl or ⌘ K to search. Escape closes a drawer. Select a domain in the top bar to narrow live records on live pages. Use the arrow keys when the chart or practice dungeon has focus.",
+        "Press Ctrl or ⌘ K to search. Escape closes a drawer. Select a domain in the top bar to narrow live records on live pages. Use the arrow keys when the practice dungeon has focus.",
       ) +
         info(
           "Live pages read from the same-origin Lieshees backend and require a signed-in session. If the backend is unavailable or the session ends, the sign-in screen appears again.",

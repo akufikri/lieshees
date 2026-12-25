@@ -39,7 +39,7 @@ header,
 .brand,
 .tag,
 .ok,
-.sample,
+.mode-badge,
 .crumb,
 .notice,
 .attention,
@@ -233,7 +233,7 @@ header {
 .crumb strong {
   color: var(--fg);
 }
-.sample {
+.mode-badge {
   background: #eff2ea;
   color: #4e604c;
   font-size: 12px;
@@ -720,7 +720,7 @@ dialog::backdrop {
 body:has(dialog[open]) {
   overflow: hidden;
 }
-dialog .sample {
+dialog .mode-badge {
   margin: 10px 0 18px;
 }
 dialog .scroll {
@@ -955,7 +955,7 @@ dialog #find {
   header .avatarBtn {
     display: none;
   }
-  header .sample {
+  header .mode-badge {
     font-size: 11px;
     padding: 4px 6px;
   }
@@ -1271,7 +1271,7 @@ dialog #find {
 .state-box svg {
   flex: none;
 }
-.sim-banner {
+.unavailable-banner {
   display: flex;
   align-items: flex-start;
   gap: 10px;
@@ -1284,26 +1284,17 @@ dialog #find {
   margin-bottom: 18px;
   overflow-wrap: anywhere;
 }
-.sim-banner svg {
+.unavailable-banner svg {
   color: #7a6a34;
   margin-top: 1px;
 }
-.sample.live {
+.mode-badge.live {
   background: #e0efdc;
   color: #125438;
 }
-.sample.sim {
+.mode-badge.unavailable {
   background: #fff3d9;
   color: #86510b;
-}
-.sample-note {
-  font-size: 12px;
-  color: #6b5d38;
-  background: #fbf6e7;
-  border: 1px dashed #e4d6ad;
-  padding: 6px 10px;
-  border-radius: 7px;
-  margin-bottom: 10px;
 }
 .row-actions {
   display: flex;
@@ -1368,7 +1359,7 @@ code {
   .auth-card h1 {
     font-size: 23px;
   }
-  .sim-banner {
+  .unavailable-banner {
     padding: 9px 11px;
   }
 }

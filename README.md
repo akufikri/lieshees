@@ -13,11 +13,13 @@ editing; policy drafts, publish and rollback; read-only Events, Incidents and
 Audit views; backend health endpoints and Guard metrics. Policy publication
 currently documents `{"mode":"observe"}` only.
 
-**Prototype or not enforced yet:** the traffic sample chart is illustrative,
-not live telemetry. Rate limiting is not an active traffic control. The dungeon
-challenge is a dynamic client-side prototype, not server-verified. Decoy
-environments, storage/retention backup automation, key rotation, PostgreSQL,
-post-quantum cryptography and AI detection are not implemented.
+**Not implemented yet:** the dashboard contains no mock, sample or simulated
+data. Traffic telemetry, rate limiting, decoy environments, storage/retention
+settings, security/key management and instance settings have no backend API;
+their pages render honest "not available yet" empty states. Rate limiting is
+not an active traffic control. The dungeon challenge is a dynamic client-side
+practice preview, not server-verified. Backup automation, key rotation,
+PostgreSQL, post-quantum cryptography and AI detection are not implemented.
 
 ## Architecture at a glance
 
@@ -189,6 +191,11 @@ verification and a hardened anti-AI implementation are **not built yet**.
 - Full browser E2E: `python3 scripts/e2e_fullstack.py` covers recovery-code
   login, live Domains upstream edit, SQLite → snapshot → Guard → upstream B,
   unknown Host 421, policies, audit and health, and writes the screenshots.
+- Dashboard data audit: live pages read only `/api/v1` and `/health/ready`
+  data; unimplemented pages (Traffic, Rate limiting, Decoy environments,
+  Storage and retention, Security and keys, Settings) show honest empty
+  states with no controls or fabricated values. Documentation and Help are
+  static guidance, and the Dungeon challenge remains a client-side preview.
 - Embed widget: `python3.11 dashboard/tests/embed_widget_verify.py` (204 checks).
   Playwright requires Python 3.11; the E2E script also supports a system Edge
   fallback when its normal browser path is unavailable.

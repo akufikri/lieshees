@@ -48,33 +48,40 @@ Untuk pengembangan UI tanpa backend, `npm run dev` (default `http://localhost:43
 - Jika ada respons 401 dari API setelah login, sesi lokal dibersihkan dan layar login muncul lagi.
 - Dialog akun menampilkan username dan role asli dari backend, serta tombol **Log out** (`POST /api/v1/auth/logout` dengan `X-CSRF-Token`) yang membersihkan `sessionStorage` dan kembali ke layar login.
 
-## Halaman live vs simulasi
+## Halaman live vs belum tersedia
+
+Dasbor tidak lagi memuat data mock, sampel, angka contoh, atau grafik simulasi. Semua angka/baris yang tampil berasal dari API backend same-origin, atau berupa state kosong/tidak tersedia yang jujur.
 
 Halaman live (memakai API backend same-origin):
 
-- **Overview** — metrik live dari `/api/v1/metrics` (snapshot version, domain/policy/event/incident/audit), status kesiapan `/health/ready`, insiden terbaru dan domain terproteksi. Grafik trafik di halaman ini tetap contoh dan diberi label sample.
+- **Overview** — metrik live dari `/api/v1/metrics` (snapshot version, domain/policy/event/incident/audit), status kesiapan `/health/ready`, insiden terbaru dan domain terproteksi. Panel **Traffic telemetry** menampilkan state kosong yang jujur karena backend belum mengumpulkan data trafik per-request.
 - **Domains** — daftar domain (`GET /api/v1/domains`), tambah domain (`POST /api/v1/domains`, instruksi TXT `name`/`value`/`expires_at` ditampilkan sekali setelah pembuatan), verifikasi (`POST /api/v1/domains/{id}/verify`), ubah upstream (`PATCH /api/v1/domains/{id}`). Tidak ada aksi hapus karena backend belum menyediakannya.
 - **Policies** — daftar versi policy (`GET /api/v1/policies`), buat draft untuk domain terverifikasi dengan dokumen `{"mode":"observe"}` (`POST /api/v1/policies`), publish (`POST /api/v1/policies/{id}/publish`), rollback ke versi `superseded` (`POST /api/v1/policies/{id}/rollback`), menampilkan state, versi, dan `snapshot_version` dari respons.
 - **Security events** — `GET /api/v1/events` dengan paginasi cursor (`next_cursor`), filter lokal, dan modal detail read-only.
 - **Incidents** — `GET /api/v1/incidents` dengan paginasi cursor dan modal detail read-only.
 - **Audit logs** — `GET /api/v1/audit` dengan paginasi cursor, menampilkan actor, action, target, time, outcome, dan policy version; detail read-only.
-- **System health** — status `/health/ready` dan metrik `/api/v1/metrics`; bagian pratinjau skenario di bawahnya tetap simulasi dan diberi label.
+- **System health** — status `/health/ready` dan metrik `/api/v1/metrics`. Tidak ada lagi pratinjau skenario, angka CPU/memori/disk contoh, daftar proses, atau event sistem palsu.
 
-Halaman simulasi lokal (belum didukung backend, data dan aksi hanya di memori tab):
+Halaman belum diimplementasikan (tidak punya API backend; hanya menampilkan state kosong yang jujur, tanpa data atau kontrol palsu):
 
-- **Traffic** (grafik dan sampel request), **Rate limiting**, **Dungeon challenge**, **Decoy environments**, **Storage and retention**, **Security and keys**, **Settings**, **Documentation**, **Help**.
+- **Traffic** (telemetri trafik), **Rate limiting**, **Decoy environments**, **Storage and retention**, **Security and keys**, **Settings**.
 
-Banner halaman simulasi dan footer menjelaskan pemisahan ini. Halaman live menampilkan badge **Live backend**; halaman simulasi menampilkan badge **Simulation**.
+Halaman lain:
+
+- **Dungeon challenge** — pratinjau algoritmik sisi klien (lihat bagian di bawah), bukan verifikasi backend.
+- **Documentation** dan **Help** — teks panduan statis yang menjelaskan halaman live dan halaman yang belum tersedia.
+
+Banner **Not implemented yet**, badge header (**Live backend**, **Not available yet**, **Client-side preview**, **Static reference**), dan footer menjelaskan status tiap halaman.
 
 ## Dungeon challenge
 
-Halaman Dungeon challenge mempertahankan perilaku prototipe: pilih domain dan konfigurasi, setiap peta dibuat algoritmik dari seed 32-bit, difficulty Easy/Standard, varian Auto atau salah satu dari 8 varian (Braided tunnels, Room network, Cavern, Pillared hall, Concentric rings, Spiral keep, Broken lattice, Serpentine path). Klik area permainan lalu gunakan tombol panah atau kontrol layar; tujuan mencapai bendera. **New layout** membuat seed dan peta baru, **Restart position** mengulang peta sama dari posisi awal. Pada difficulty Standard sebagian seed memakai twist rune gate: bendera terkunci sampai rune diambil. Seed, varian, dan status twist/exit tampil sebagai teks; area feedback mengumumkan dinding, gate terkunci, rune diambil, dan penyelesaian. Tersedia juga fallback aksesibel. Halaman ini tetap simulasi dan tidak terhubung ke backend.
+Halaman Dungeon challenge adalah pratinjau latihan sisi klien tanpa data atau statistik palsu: setiap peta dibuat algoritmik dari seed 32-bit, difficulty Easy/Standard, varian Auto atau salah satu dari 8 varian (Braided tunnels, Room network, Cavern, Pillared hall, Concentric rings, Spiral keep, Broken lattice, Serpentine path). Klik area permainan lalu gunakan tombol panah atau kontrol layar; tujuan mencapai bendera. **New layout** membuat seed dan peta baru, **Restart position** mengulang peta sama dari posisi awal. Pada difficulty Standard sebagian seed memakai twist rune gate: bendera terkunci sampai rune diambil. Seed, varian, dan status twist/exit tampil sebagai teks; area feedback mengumumkan dinding, gate terkunci, rune diambil, dan penyelesaian. Tidak ada metrik tingkat penyelesaian, konfigurasi domain, atau verifikasi visitor di halaman ini; backend belum mengeluarkan atau memverifikasi challenge.
 
 ## Mengembangkan dan verifikasi
 
 - `src/pages/index.astro` memuat kerangka semantik (layar boot, `#authGate` untuk login, `aside`, `#shell`, `header`, `main#main`, `dialog`, `#toast`) dan memuat aset lokal dari `/assets/`: `css/tailwind.css`, `css/style.css`, `js/icons.js`, `js/dungeon.js`, `js/app.js`.
-- `public/assets/js/app.js` berisi klien API, gate login, halaman live, halaman simulasi, dan integrasi dungeon. `public/assets/js/icons.js` berisi subset SVG Lucide. `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi (`LiesheesDungeon`: `variants`, `difficulties`, `create`, `begin`, `step`) dengan generator deterministik per varian.
-- `public/assets/css/style.css` mengatur visual, breakpoint, serta komponen login gate, badge live/simulasi, state loading/error/empty, dan tabel/form. `public/assets/css/tailwind.css` sudah dikompilasi.
+- `public/assets/js/app.js` berisi klien API, gate login, halaman live, state jujur untuk halaman belum tersedia, dan integrasi dungeon. `public/assets/js/icons.js` berisi subset SVG Lucide. `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi (`LiesheesDungeon`: `variants`, `difficulties`, `create`, `begin`, `step`) dengan generator deterministik per varian.
+- `public/assets/css/style.css` mengatur visual, breakpoint, serta komponen login gate, badge status halaman (`mode-badge`), banner halaman belum tersedia (`unavailable-banner`), state loading/error/empty, dan tabel/form. `public/assets/css/tailwind.css` sudah dikompilasi.
 - `astro.config.mjs` memakai `output: "static"`, `prefetch: false`, dan `devToolbar: { enabled: false }`; script npm menonaktifkan telemetri Astro (`ASTRO_TELEMETRY_DISABLED=1`).
 - Pengujian modul dungeon ada di `tests/dungeon.test.cjs` dan memuat `../public/assets/js/dungeon.js`:
 

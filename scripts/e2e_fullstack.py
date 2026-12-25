@@ -788,7 +788,7 @@ def run_e2e(stack: Stack) -> dict:
                         const stats = main ? main.querySelector('.stats') : null;
                         const text = main ? main.innerText : '';
                         const statsText = stats ? stats.innerText : '';
-                        const live = document.querySelector('.sample.live');
+                        const live = document.querySelector('.mode-badge.live');
                         return {
                             live: !!live && live.innerText.includes('Live backend'),
                             text,
