@@ -1,0 +1,36 @@
+[package]
+name = "lieshees-backend"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+hickory-resolver.workspace = true
+http.workspace = true
+lieshees-core = { path = "../lieshees-core" }
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+totp-rs.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+lieshees-guard = { path = "../lieshees-guard" }
+reqwest.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true

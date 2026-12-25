@@ -1,0 +1,16 @@
+{
+  "bind": "127.0.0.1:8081",
+  "db_path": "examples/backend.sqlite3",
+  "snapshot_path": "examples/backend-snapshot.json",
+  "master_key_path": "examples/backend.master.key",
+  "master_key_id": "k1",
+  "snapshot_ttl_secs": 600,
+  "snapshot_refresh_secs": 60,
+  "session_ttl_secs": 43200,
+  "argon2_memory_kib": 65536,
+  "argon2_iterations": 3,
+  "argon2_parallelism": 1,
+  "login_max_failures": 5,
+  "login_window_secs": 900,
+  "secure_cookies": false
+}

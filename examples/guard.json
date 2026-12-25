@@ -1,0 +1,14 @@
+{
+  "bind": "127.0.0.1:8080",
+  "status_bind": "127.0.0.1:9090",
+  "snapshot_path": "examples/snapshot.json",
+  "max_body_bytes": 1048576,
+  "max_header_bytes": 16384,
+  "max_headers": 100,
+  "max_concurrent_requests": 512,
+  "max_connections": 2048,
+  "header_read_timeout_ms": 10000,
+  "upstream_timeout_ms": 15000,
+  "snapshot_poll_ms": 1000,
+  "shutdown_grace_ms": 10000
+}

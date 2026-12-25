@@ -1,0 +1,297 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{Connection, TransactionBehavior};
+use serde_json::Value;
+
+use crate::error::BackendError;
+use crate::timeutil::now_rfc3339;
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+const V1_SCHEMA: &str = r#"
+CREATE TABLE users (
+    id TEXT PRIMARY KEY NOT NULL,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'analyst')),
+    last_totp_step INTEGER,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE secrets (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    ciphertext BLOB NOT NULL,
+    nonce BLOB NOT NULL,
+    format_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_secrets_user_type ON secrets(user_id, type);
+
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    csrf_hash TEXT NOT NULL,
+    ip TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE api_tokens (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    last_used_at TEXT,
+    revoked_at TEXT
+);
+CREATE INDEX idx_api_tokens_user ON api_tokens(user_id);
+
+CREATE TABLE domains (
+    id TEXT PRIMARY KEY NOT NULL,
+    hostname TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    verification_state TEXT NOT NULL,
+    verification_token_hash TEXT,
+    verification_expires_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX idx_domains_hostname ON domains(hostname);
+
+CREATE TABLE upstreams (
+    id TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT NOT NULL UNIQUE REFERENCES domains(id) ON DELETE CASCADE,
+    destination TEXT NOT NULL,
+    tls_policy TEXT NOT NULL DEFAULT 'verify',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE policy_versions (
+    id TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    policy_document TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_by TEXT REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    published_at TEXT,
+    UNIQUE(domain_id, version)
+);
+CREATE INDEX idx_policy_domain_state ON policy_versions(domain_id, state);
+
+CREATE TABLE audit_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    actor_id TEXT,
+    action TEXT NOT NULL,
+    target TEXT,
+    time TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    policy_version INTEGER,
+    details TEXT
+);
+CREATE INDEX idx_audit_logs_time ON audit_logs(time);
+
+CREATE TABLE recovery_codes (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL UNIQUE,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX idx_recovery_codes_user ON recovery_codes(user_id);
+
+CREATE TABLE system_state (
+    key TEXT PRIMARY KEY NOT NULL,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE events (
+    id TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    occurred_at TEXT NOT NULL,
+    rule_ids TEXT,
+    action TEXT,
+    risk REAL,
+    metadata TEXT,
+    incident_id TEXT
+);
+CREATE INDEX idx_events_domain_time ON events(domain_id, occurred_at);
+
+CREATE TABLE incidents (
+    id TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    opened_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT,
+    confidence REAL
+);
+CREATE INDEX idx_incidents_domain_opened ON incidents(domain_id, opened_at);
+
+CREATE TABLE challenge_sessions (
+    id_hash TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    binding_hash TEXT NOT NULL,
+    state TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT
+);
+CREATE INDEX idx_challenge_sessions_expires ON challenge_sessions(expires_at);
+
+CREATE TABLE decoy_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    domain_id TEXT REFERENCES domains(id) ON DELETE SET NULL,
+    started_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    budget_state TEXT
+);
+
+INSERT INTO system_state(key, value) VALUES ('snapshot_version', '0');
+"#;
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self, BackendError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let mut conn = Connection::open(path)?;
+        configure_connection(&mut conn)?;
+        migrate(&mut conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    /// Run a closure with exclusive access to the SQLite connection on the
+    /// blocking thread pool.
+    pub async fn run<T, F>(self: &Arc<Self>, f: F) -> Result<T, BackendError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, BackendError> + Send + 'static,
+    {
+        let db = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = db.conn.lock().unwrap_or_else(|e| e.into_inner());
+            f(&mut guard)
+        })
+        .await
+        .map_err(|e| BackendError::Internal(format!("database task failed: {e}")))?
+    }
+
+    /// Run a closure directly on the calling thread (used by synchronous setup
+    /// and tests that own a `Db` outside the async runtime).
+    pub fn run_sync<T, F>(&self, f: F) -> Result<T, BackendError>
+    where
+        F: FnOnce(&mut Connection) -> Result<T, BackendError>,
+    {
+        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard)
+    }
+}
+
+fn configure_connection(conn: &mut Connection) -> Result<(), BackendError> {
+    conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(())
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current > SCHEMA_VERSION {
+        return Err(BackendError::Config(format!(
+            "database schema version {current} is newer than supported version {SCHEMA_VERSION}"
+        )));
+    }
+    if current == 0 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V1_SCHEMA)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+pub struct AuditEntry<'a> {
+    pub actor_id: Option<&'a str>,
+    pub action: &'a str,
+    pub target: Option<&'a str>,
+    pub outcome: &'a str,
+    pub policy_version: Option<i64>,
+    pub details: Option<&'a Value>,
+}
+
+/// Insert a durable audit row using the caller's connection/transaction.
+/// Callers must invoke this inside the same transaction as the mutation so
+/// an audit failure rolls the mutation back (D-10).
+pub fn insert_audit(conn: &Connection, entry: &AuditEntry<'_>) -> rusqlite::Result<()> {
+    let details = entry
+        .details
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+    conn.execute(
+        "INSERT INTO audit_logs (id, actor_id, action, target, time, outcome, policy_version, details)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            uuid::Uuid::new_v4().to_string(),
+            entry.actor_id,
+            entry.action,
+            entry.target,
+            now_rfc3339(),
+            entry.outcome,
+            entry.policy_version,
+            details,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_state(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT value FROM system_state WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub fn set_state(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO system_state(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
+pub fn snapshot_version(conn: &Connection) -> rusqlite::Result<u64> {
+    Ok(get_state(conn, "snapshot_version")?
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0))
+}
+
+pub fn increment_snapshot_version(conn: &Connection) -> rusqlite::Result<u64> {
+    let next = snapshot_version(conn)?.saturating_add(1);
+    set_state(conn, "snapshot_version", &next.to_string())?;
+    Ok(next)
+}

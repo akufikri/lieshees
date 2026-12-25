@@ -1,0 +1,964 @@
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use bytes::{Bytes, BytesMut};
+use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, EXPECT, HOST, UPGRADE};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
+};
+use http_body_util::combinators::UnsyncBoxBody;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use lieshees_core::{
+    canonical_hostname, canonicalize_host_header, SnapshotError, ValidatedSnapshot,
+};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
+use rustls::ServerConfig;
+use serde_json::json;
+use thiserror::Error;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{watch, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, info, warn};
+
+use crate::config::{ConfigError, GuardConfig, TlsFiles};
+
+type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
+type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+
+#[derive(Debug, Error)]
+pub enum GuardError {
+    #[error("config error: {0}")]
+    Config(#[from] ConfigError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("snapshot error: {0}")]
+    Snapshot(#[from] SnapshotError),
+    #[error("snapshot expired at unix {0}")]
+    SnapshotExpired(i64),
+    #[error("tls error: {0}")]
+    Tls(String),
+    #[error("http client error: {0}")]
+    Http(String),
+    #[error("background task failed: {0}")]
+    Join(String),
+}
+
+pub struct RunningGuard {
+    public_addr: SocketAddr,
+    status_addr: SocketAddr,
+    shutdown_tx: watch::Sender<bool>,
+    task: Option<JoinHandle<Result<(), GuardError>>>,
+}
+
+impl RunningGuard {
+    pub fn public_addr(&self) -> SocketAddr {
+        self.public_addr
+    }
+
+    pub fn status_addr(&self) -> SocketAddr {
+        self.status_addr
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), GuardError> {
+        let _ = self.shutdown_tx.send(true);
+        self.finish().await
+    }
+
+    async fn finish(&mut self) -> Result<(), GuardError> {
+        match self.task.take() {
+            Some(task) => match task.await {
+                Ok(result) => result,
+                Err(e) => Err(GuardError::Join(e.to_string())),
+            },
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SnapshotStore {
+    inner: RwLock<Arc<ValidatedSnapshot>>,
+    path: std::path::PathBuf,
+}
+
+impl SnapshotStore {
+    fn new(path: std::path::PathBuf, snapshot: ValidatedSnapshot) -> Self {
+        Self {
+            inner: RwLock::new(Arc::new(snapshot)),
+            path,
+        }
+    }
+
+    fn current(&self) -> Arc<ValidatedSnapshot> {
+        self.inner.read().expect("snapshot lock poisoned").clone()
+    }
+
+    fn replace(&self, snapshot: ValidatedSnapshot) {
+        *self.inner.write().expect("snapshot lock poisoned") = Arc::new(snapshot);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Counters {
+    requests_total: AtomicU64,
+    unknown_host_total: AtomicU64,
+    host_sni_mismatch_total: AtomicU64,
+    authority_mismatch_total: AtomicU64,
+    concurrency_rejected_total: AtomicU64,
+    body_too_large_total: AtomicU64,
+    upstream_errors_total: AtomicU64,
+    timeouts_total: AtomicU64,
+    connection_limit_rejections_total: AtomicU64,
+    tls_handshake_failures_total: AtomicU64,
+}
+
+struct GuardState {
+    config: Arc<GuardConfig>,
+    snapshot: Arc<SnapshotStore>,
+    client: HttpClient,
+    concurrency: Arc<Semaphore>,
+    connections: Arc<Semaphore>,
+    counters: Counters,
+}
+
+pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
+    config.validate()?;
+    let now = OffsetDateTime::now_utc();
+    let snapshot = load_snapshot(&config.snapshot_path, now).await?;
+    let snapshot_store = Arc::new(SnapshotStore::new(config.snapshot_path.clone(), snapshot));
+    let tls_acceptor = match &config.tls {
+        Some(files) => Some(TlsAcceptor::from(load_tls_config(
+            files,
+            snapshot_store.clone(),
+        )?)),
+        None => None,
+    };
+    let public_listener = TcpListener::bind(config.bind).await?;
+    let status_listener = TcpListener::bind(config.status_bind).await?;
+    let public_addr = public_listener.local_addr()?;
+    let status_addr = status_listener.local_addr()?;
+    let client = build_http_client()?;
+
+    let concurrency = Arc::new(Semaphore::new(config.max_concurrent_requests));
+    let connections = Arc::new(Semaphore::new(config.max_connections));
+    let config = Arc::new(config);
+    let state = Arc::new(GuardState {
+        config: config.clone(),
+        snapshot: snapshot_store,
+        client,
+        concurrency,
+        connections,
+        counters: Counters::default(),
+    });
+
+    let current = state.snapshot.current();
+    info!(
+        version = current.version(),
+        domains = current.domain_count(),
+        public = %public_addr,
+        status = %status_addr,
+        tls = tls_acceptor.is_some(),
+        "lieshees guard started"
+    );
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let task = tokio::spawn(supervise(
+        public_listener,
+        status_listener,
+        state,
+        tls_acceptor,
+        shutdown_rx,
+    ));
+
+    Ok(RunningGuard {
+        public_addr,
+        status_addr,
+        shutdown_tx,
+        task: Some(task),
+    })
+}
+
+async fn load_snapshot(
+    path: &std::path::Path,
+    now: OffsetDateTime,
+) -> Result<ValidatedSnapshot, GuardError> {
+    let text = tokio::fs::read_to_string(path).await?;
+    let snapshot = ValidatedSnapshot::parse(&text)?;
+    if snapshot.is_expired(now) {
+        return Err(GuardError::SnapshotExpired(
+            snapshot.expires_at().unix_timestamp(),
+        ));
+    }
+    Ok(snapshot)
+}
+
+fn load_tls_config(
+    files: &TlsFiles,
+    snapshot: Arc<SnapshotStore>,
+) -> Result<Arc<ServerConfig>, GuardError> {
+    let cert_file = std::fs::File::open(&files.cert_path)
+        .map_err(|e| GuardError::Tls(format!("open cert: {e}")))?;
+    let certs = rustls_pemfile::certs(&mut std::io::BufReader::new(cert_file))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| GuardError::Tls(format!("read cert: {e}")))?;
+    if certs.is_empty() {
+        return Err(GuardError::Tls("no certificates in cert_path".into()));
+    }
+    let key_file = std::fs::File::open(&files.key_path)
+        .map_err(|e| GuardError::Tls(format!("open key: {e}")))?;
+    let key = rustls_pemfile::private_key(&mut std::io::BufReader::new(key_file))
+        .map_err(|e| GuardError::Tls(format!("read key: {e}")))?
+        .ok_or_else(|| GuardError::Tls("no private key in key_path".into()))?;
+    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key)
+        .map_err(|e| GuardError::Tls(format!("unsupported private key: {e}")))?;
+    let certified = Arc::new(CertifiedKey::new(certs, signing_key));
+    let config = ServerConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| GuardError::Tls(format!("tls protocol versions: {e}")))?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SniCertResolver {
+            snapshot,
+            certified,
+        }));
+    Ok(Arc::new(config))
+}
+
+#[derive(Debug)]
+struct SniCertResolver {
+    snapshot: Arc<SnapshotStore>,
+    certified: Arc<CertifiedKey>,
+}
+
+impl ResolvesServerCert for SniCertResolver {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let name = hello.server_name()?;
+        let canonical = canonicalize_host_header(name).ok()?;
+        let current = self.snapshot.current();
+        if current.is_expired(OffsetDateTime::now_utc()) || !current.contains_host(&canonical) {
+            return None;
+        }
+        Some(self.certified.clone())
+    }
+}
+
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    #[allow(deprecated)]
+    {
+        Arc::new(rustls::crypto::ring::default_provider())
+    }
+}
+
+fn build_http_client() -> Result<HttpClient, GuardError> {
+    let connector = HttpsConnectorBuilder::new()
+        .with_provider_and_native_roots(ring_provider())
+        .map_err(|e| GuardError::Http(format!("load native roots: {e}")))?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Ok(Client::builder(TokioExecutor::new()).build(connector))
+}
+
+async fn supervise(
+    public_listener: TcpListener,
+    status_listener: TcpListener,
+    state: Arc<GuardState>,
+    tls: Option<TlsAcceptor>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Result<(), GuardError> {
+    let mut connections = JoinSet::new();
+    let mut background = JoinSet::new();
+    background.spawn(serve_status(
+        status_listener,
+        state.clone(),
+        shutdown_rx.clone(),
+    ));
+    background.spawn(watch_snapshot(state.clone(), shutdown_rx.clone()));
+    let mut shutdown = shutdown_rx;
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_shutdown(&mut shutdown) => break,
+            accepted = public_listener.accept() => {
+                match accepted {
+                    Ok((stream, peer)) => {
+                        let permit = match state.connections.clone().try_acquire_owned() {
+                            Ok(permit) => permit,
+                            Err(_) => {
+                                state.counters.connection_limit_rejections_total.fetch_add(1, Ordering::Relaxed);
+                                debug!(%peer, "connection limit reached; dropping connection");
+                                continue;
+                            }
+                        };
+                        let state = state.clone();
+                        let tls = tls.clone();
+                        let rx = shutdown.clone();
+                        connections.spawn(async move {
+                            let _permit = permit;
+                            handle_connection(stream, peer, tls, state, rx).await;
+                        });
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "accept failed");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(e) = joined {
+                    debug!(error = %e, "connection task failed");
+                }
+            }
+        }
+    }
+
+    let grace = Duration::from_millis(state.config.shutdown_grace_ms);
+    let drained = tokio::time::timeout(grace, async {
+        while connections.join_next().await.is_some() {}
+        while background.join_next().await.is_some() {}
+    })
+    .await;
+    if drained.is_err() {
+        warn!("graceful shutdown timed out; aborting remaining connections");
+        connections.abort_all();
+        background.abort_all();
+    }
+    Ok(())
+}
+
+async fn handle_connection(
+    stream: TcpStream,
+    peer: SocketAddr,
+    tls: Option<TlsAcceptor>,
+    state: Arc<GuardState>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    if let Some(acceptor) = tls {
+        let handshake = acceptor.accept(stream);
+        let timeout = Duration::from_millis(state.config.header_read_timeout_ms);
+        let tls_stream = match tokio::time::timeout(timeout, handshake).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(e)) => {
+                state
+                    .counters
+                    .tls_handshake_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                debug!(%peer, error = %e, "tls handshake failed");
+                return;
+            }
+            Err(_) => {
+                state
+                    .counters
+                    .tls_handshake_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                debug!(%peer, "tls handshake timed out");
+                return;
+            }
+        };
+        let sni = match tls_stream.get_ref().1.server_name() {
+            Some(name) => match canonical_hostname(name) {
+                Ok(host) => Some(host),
+                Err(_) => {
+                    state
+                        .counters
+                        .tls_handshake_failures_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    debug!(%peer, "tls connection with invalid server name");
+                    return;
+                }
+            },
+            None => {
+                state
+                    .counters
+                    .tls_handshake_failures_total
+                    .fetch_add(1, Ordering::Relaxed);
+                debug!(%peer, "tls connection without server name");
+                return;
+            }
+        };
+        serve_http_proxy(tls_stream, state, sni, shutdown_rx).await;
+    } else {
+        serve_http_proxy(stream, state, None, shutdown_rx).await;
+    }
+}
+
+async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
+async fn serve_http_proxy<I>(
+    io: I,
+    state: Arc<GuardState>,
+    sni: Option<String>,
+    mut shutdown: watch::Receiver<bool>,
+) where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .max_buf_size(state.config.max_header_bytes)
+        .max_headers(state.config.max_headers)
+        .timer(TokioTimer::default())
+        .header_read_timeout(Duration::from_millis(state.config.header_read_timeout_ms));
+    let service_state = state.clone();
+    let service_sni = sni;
+    let service = service_fn(move |req: Request<Incoming>| {
+        let state = service_state.clone();
+        let sni = service_sni.clone();
+        async move { Ok::<Response<ProxyBody>, Infallible>(handle_proxy(req, state, sni).await) }
+    });
+    let mut conn = pin!(builder.serve_connection(TokioIo::new(io), service));
+    tokio::select! {
+        res = &mut conn => {
+            if let Err(e) = res {
+                debug!(error = %e, "http connection closed with error");
+            }
+        }
+        _ = wait_shutdown(&mut shutdown) => {
+            conn.as_mut().graceful_shutdown();
+            let _ = conn.await;
+        }
+    }
+}
+
+async fn serve_status(
+    listener: TcpListener,
+    state: Arc<GuardState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut tasks = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = wait_shutdown(&mut shutdown) => break,
+            accepted = listener.accept() => {
+                match accepted {
+                    Ok((stream, peer)) => {
+                        let permit = match state.connections.clone().try_acquire_owned() {
+                            Ok(permit) => permit,
+                            Err(_) => {
+                                state.counters.connection_limit_rejections_total.fetch_add(1, Ordering::Relaxed);
+                                debug!(%peer, "connection limit reached; dropping status connection");
+                                continue;
+                            }
+                        };
+                        let state = state.clone();
+                        let rx = shutdown.clone();
+                        tasks.spawn(async move {
+                            let _permit = permit;
+                            serve_status_http(stream, state, rx).await;
+                        });
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "status accept failed");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+            Some(joined) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(e) = joined {
+                    debug!(error = %e, "status task failed");
+                }
+            }
+        }
+    }
+    let grace = Duration::from_millis(state.config.shutdown_grace_ms);
+    let _ = tokio::time::timeout(grace, async { while tasks.join_next().await.is_some() {} }).await;
+    tasks.abort_all();
+}
+
+async fn serve_status_http<I>(io: I, state: Arc<GuardState>, mut shutdown: watch::Receiver<bool>)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut builder = hyper::server::conn::http1::Builder::new();
+    builder
+        .max_buf_size(state.config.max_header_bytes)
+        .max_headers(state.config.max_headers)
+        .timer(TokioTimer::default())
+        .header_read_timeout(Duration::from_millis(state.config.header_read_timeout_ms));
+    let service_state = state.clone();
+    let service = service_fn(move |req: Request<Incoming>| {
+        let state = service_state.clone();
+        async move { Ok::<Response<ProxyBody>, Infallible>(handle_status(req, state)) }
+    });
+    let mut conn = pin!(builder.serve_connection(TokioIo::new(io), service));
+    tokio::select! {
+        res = &mut conn => {
+            if let Err(e) = res {
+                debug!(error = %e, "status connection closed with error");
+            }
+        }
+        _ = wait_shutdown(&mut shutdown) => {
+            conn.as_mut().graceful_shutdown();
+            let _ = conn.await;
+        }
+    }
+}
+
+async fn watch_snapshot(state: Arc<GuardState>, mut shutdown: watch::Receiver<bool>) {
+    let path = state.snapshot.path.clone();
+    let interval = Duration::from_millis(state.config.snapshot_poll_ms);
+    let mut last: Option<Vec<u8>> = None;
+    loop {
+        tokio::select! {
+            _ = wait_shutdown(&mut shutdown) => break,
+            _ = tokio::time::sleep(interval) => {}
+        }
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                warn!(error = %e, "failed to read snapshot file; keeping active snapshot");
+                continue;
+            }
+        };
+        if last.as_deref() == Some(bytes.as_slice()) {
+            continue;
+        }
+        last = Some(bytes.clone());
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(text) => text,
+            Err(_) => {
+                warn!("snapshot file is not UTF-8; keeping active snapshot");
+                continue;
+            }
+        };
+        match ValidatedSnapshot::parse(text) {
+            Ok(snapshot) if snapshot.is_expired(OffsetDateTime::now_utc()) => {
+                warn!("snapshot file is expired; keeping active snapshot");
+            }
+            Ok(snapshot) => {
+                let version = snapshot.version();
+                state.snapshot.replace(snapshot);
+                info!(version, "activated policy snapshot");
+            }
+            Err(e) => {
+                warn!(error = %e, "invalid snapshot file; keeping active snapshot");
+            }
+        }
+    }
+}
+
+async fn handle_proxy(
+    req: Request<Incoming>,
+    state: Arc<GuardState>,
+    sni: Option<String>,
+) -> Response<ProxyBody> {
+    state
+        .counters
+        .requests_total
+        .fetch_add(1, Ordering::Relaxed);
+    let _permit = match state.concurrency.clone().try_acquire_owned() {
+        Ok(permit) => permit,
+        Err(_) => {
+            state
+                .counters
+                .concurrency_rejected_total
+                .fetch_add(1, Ordering::Relaxed);
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "Service unavailable");
+        }
+    };
+
+    let snapshot = state.snapshot.current();
+    if snapshot.is_expired(OffsetDateTime::now_utc()) {
+        return error_response(StatusCode::SERVICE_UNAVAILABLE, "Policy unavailable");
+    }
+    if req.method() == Method::CONNECT {
+        return error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
+    }
+    if requests_upgrade(req.headers()) {
+        return error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "Protocol upgrade is not supported",
+        );
+    }
+    if connection_tokens(req.headers()).contains(&HOST) {
+        return error_response(StatusCode::BAD_REQUEST, "Host is connection-nominated");
+    }
+    let host = match single_host_header(req.headers())
+        .and_then(|value| canonicalize_host_header(value).map_err(|_| ()))
+    {
+        Ok(host) => host,
+        Err(()) => return error_response(StatusCode::BAD_REQUEST, "Invalid Host header"),
+    };
+    if let Some(expected_sni) = sni.as_deref() {
+        if expected_sni != host {
+            state
+                .counters
+                .host_sni_mismatch_total
+                .fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::MISDIRECTED_REQUEST,
+                "Host does not match TLS server name",
+            );
+        }
+    }
+    if let Some(authority) = req.uri().authority() {
+        let authority_host = match canonicalize_host_header(authority.as_str()) {
+            Ok(host) => host,
+            Err(_) => return error_response(StatusCode::BAD_REQUEST, "Invalid request authority"),
+        };
+        if authority_host != host {
+            state
+                .counters
+                .authority_mismatch_total
+                .fetch_add(1, Ordering::Relaxed);
+            return error_response(
+                StatusCode::MISDIRECTED_REQUEST,
+                "Request authority does not match Host",
+            );
+        }
+    }
+    if let Some(scheme) = req.uri().scheme_str() {
+        if !matches!(scheme, "http" | "https") {
+            return error_response(StatusCode::BAD_REQUEST, "Unsupported request scheme");
+        }
+    }
+    let upstream = match snapshot.upstream_for(&host) {
+        Some(upstream) => upstream.to_owned(),
+        None => {
+            state
+                .counters
+                .unknown_host_total
+                .fetch_add(1, Ordering::Relaxed);
+            return error_response(StatusCode::MISDIRECTED_REQUEST, "Unknown host");
+        }
+    };
+
+    let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
+    match tokio::time::timeout(timeout, forward_request(req, &upstream, &state)).await {
+        Err(_) => {
+            state
+                .counters
+                .timeouts_total
+                .fetch_add(1, Ordering::Relaxed);
+            error_response(StatusCode::GATEWAY_TIMEOUT, "Upstream timeout")
+        }
+        Ok(Err(ProxyError::BodyTooLarge)) => {
+            state
+                .counters
+                .body_too_large_total
+                .fetch_add(1, Ordering::Relaxed);
+            error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large")
+        }
+        Ok(Err(ProxyError::BadRequest)) => error_response(StatusCode::BAD_REQUEST, "Bad request"),
+        Ok(Err(ProxyError::Upstream(e))) => {
+            state
+                .counters
+                .upstream_errors_total
+                .fetch_add(1, Ordering::Relaxed);
+            warn!(host = %host, error = %e, "upstream request failed");
+            error_response(StatusCode::BAD_GATEWAY, "Bad gateway")
+        }
+        Ok(Ok(response)) => response,
+    }
+}
+
+enum ProxyError {
+    BodyTooLarge,
+    BadRequest,
+    Upstream(String),
+}
+
+enum ReadBodyError {
+    TooLarge,
+    Read,
+}
+
+async fn forward_request(
+    req: Request<Incoming>,
+    upstream_origin: &str,
+    state: &GuardState,
+) -> Result<Response<ProxyBody>, ProxyError> {
+    let (parts, body) = req.into_parts();
+    let body_bytes = match read_body_limited(body, state.config.max_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(ReadBodyError::TooLarge) => return Err(ProxyError::BodyTooLarge),
+        Err(ReadBodyError::Read) => return Err(ProxyError::BadRequest),
+    };
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/");
+    if !path_and_query.starts_with('/') {
+        return Err(ProxyError::BadRequest);
+    }
+    let uri = format!("{upstream_origin}{path_and_query}")
+        .parse::<Uri>()
+        .map_err(|e| ProxyError::Upstream(format!("invalid upstream URI: {e}")))?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| ProxyError::Upstream("missing upstream authority".into()))?
+        .as_str()
+        .to_owned();
+
+    let mut out_headers = HeaderMap::new();
+    let conn_tokens = connection_tokens(&parts.headers);
+    for (name, value) in parts.headers.iter() {
+        if is_request_stripped(name) || is_hop_by_hop(name, &conn_tokens) {
+            continue;
+        }
+        out_headers.append(name.clone(), value.clone());
+    }
+    let host_value = HeaderValue::from_str(&authority)
+        .map_err(|e| ProxyError::Upstream(format!("invalid upstream host header: {e}")))?;
+    out_headers.insert(HOST, host_value);
+
+    let mut out_req = Request::new(Full::new(body_bytes));
+    *out_req.method_mut() = parts.method;
+    *out_req.uri_mut() = uri;
+    *out_req.version_mut() = Version::HTTP_11;
+    *out_req.headers_mut() = out_headers;
+
+    let upstream_resp = state
+        .client
+        .request(out_req)
+        .await
+        .map_err(|e| ProxyError::Upstream(e.to_string()))?;
+    let (rparts, rbody) = upstream_resp.into_parts();
+    let rconn = connection_tokens(&rparts.headers);
+    let mut resp_headers = HeaderMap::new();
+    for (name, value) in rparts.headers.iter() {
+        if is_hop_by_hop(name, &rconn) {
+            continue;
+        }
+        resp_headers.append(name.clone(), value.clone());
+    }
+
+    let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
+    *response.status_mut() = rparts.status;
+    *response.version_mut() = Version::HTTP_11;
+    *response.headers_mut() = resp_headers;
+    Ok(response)
+}
+
+async fn read_body_limited(mut body: Incoming, limit: usize) -> Result<Bytes, ReadBodyError> {
+    let mut buf = BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| ReadBodyError::Read)?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len().saturating_add(data.len()) > limit {
+                return Err(ReadBodyError::TooLarge);
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(buf.freeze())
+}
+
+const HOP_BY_HOP_NAMES: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+];
+
+fn connection_tokens(headers: &HeaderMap) -> std::collections::HashSet<HeaderName> {
+    let mut tokens = std::collections::HashSet::new();
+    for value in headers.get_all(CONNECTION).iter() {
+        let Ok(text) = value.to_str() else { continue };
+        for token in text.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Ok(name) = HeaderName::from_bytes(token.to_ascii_lowercase().as_bytes()) {
+                tokens.insert(name);
+            }
+        }
+    }
+    tokens
+}
+
+fn is_hop_by_hop(
+    name: &HeaderName,
+    connection_nominated: &std::collections::HashSet<HeaderName>,
+) -> bool {
+    connection_nominated.contains(name)
+        || HOP_BY_HOP_NAMES
+            .iter()
+            .any(|candidate| name.as_str().eq_ignore_ascii_case(candidate))
+}
+
+fn is_request_stripped(name: &HeaderName) -> bool {
+    name == HOST
+        || name == CONTENT_LENGTH
+        || name == EXPECT
+        || matches!(
+            name.as_str(),
+            "forwarded"
+                | "x-forwarded-for"
+                | "x-forwarded-host"
+                | "x-forwarded-proto"
+                | "x-forwarded-port"
+                | "x-real-ip"
+        )
+}
+
+fn requests_upgrade(headers: &HeaderMap) -> bool {
+    headers.contains_key(UPGRADE)
+        || connection_tokens(headers).contains(&HeaderName::from_static("upgrade"))
+}
+
+fn single_host_header(headers: &HeaderMap) -> Result<&str, ()> {
+    let mut values = headers.get_all(HOST).iter();
+    let first = values.next().ok_or(())?;
+    if values.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map_err(|_| ())
+}
+
+fn handle_status(req: Request<Incoming>, state: Arc<GuardState>) -> Response<ProxyBody> {
+    if req.method() != Method::GET {
+        return error_response(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed");
+    }
+    match req.uri().path() {
+        "/health/live" => json_response(StatusCode::OK, json!({"status": "live"})),
+        "/health/ready" => {
+            let snapshot = state.snapshot.current();
+            let now = OffsetDateTime::now_utc();
+            if snapshot.is_expired(now) {
+                json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({
+                        "status": "not_ready",
+                        "reason": "snapshot_expired",
+                        "snapshot_version": snapshot.version(),
+                    }),
+                )
+            } else {
+                json_response(
+                    StatusCode::OK,
+                    json!({
+                        "status": "ready",
+                        "snapshot_version": snapshot.version(),
+                        "snapshot_expires_at": snapshot
+                            .expires_at()
+                            .format(&Rfc3339)
+                            .unwrap_or_default(),
+                        "domains": snapshot.domain_count(),
+                    }),
+                )
+            }
+        }
+        "/metrics" => metrics_response(&state),
+        _ => error_response(StatusCode::NOT_FOUND, "Not found"),
+    }
+}
+
+fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
+    let snapshot = state.snapshot.current();
+    let expired = u8::from(snapshot.is_expired(OffsetDateTime::now_utc()));
+    let c = &state.counters;
+    let body = format!(
+        "lieshees_snapshot_version {}\n\
+         lieshees_snapshot_expired {}\n\
+         lieshees_domains {}\n\
+         lieshees_requests_total {}\n\
+         lieshees_unknown_host_total {}\n\
+         lieshees_host_sni_mismatch_total {}\n\
+         lieshees_authority_mismatch_total {}\n\
+         lieshees_concurrency_rejected_total {}\n\
+         lieshees_body_too_large_total {}\n\
+         lieshees_upstream_errors_total {}\n\
+         lieshees_timeouts_total {}\n\
+         lieshees_connection_limit_rejections_total {}\n\
+         lieshees_tls_handshake_failures_total {}\n",
+        snapshot.version(),
+        expired,
+        snapshot.domain_count(),
+        c.requests_total.load(Ordering::Relaxed),
+        c.unknown_host_total.load(Ordering::Relaxed),
+        c.host_sni_mismatch_total.load(Ordering::Relaxed),
+        c.authority_mismatch_total.load(Ordering::Relaxed),
+        c.concurrency_rejected_total.load(Ordering::Relaxed),
+        c.body_too_large_total.load(Ordering::Relaxed),
+        c.upstream_errors_total.load(Ordering::Relaxed),
+        c.timeouts_total.load(Ordering::Relaxed),
+        c.connection_limit_rejections_total.load(Ordering::Relaxed),
+        c.tls_handshake_failures_total.load(Ordering::Relaxed),
+    );
+    let mut response = Response::new(full_body(Bytes::from(body)));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; version=0.0.4"),
+    );
+    response
+}
+
+fn json_response(status: StatusCode, value: serde_json::Value) -> Response<ProxyBody> {
+    let bytes = Bytes::from(value.to_string());
+    let len = bytes.len();
+    let mut response = Response::new(full_body(bytes));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&len.to_string()).expect("valid content length"),
+    );
+    response
+}
+
+fn error_response(status: StatusCode, message: &'static str) -> Response<ProxyBody> {
+    let bytes = Bytes::from_static(message.as_bytes());
+    let len = bytes.len();
+    let mut response = Response::new(full_body(bytes));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&len.to_string()).expect("valid content length"),
+    );
+    response
+}
+
+fn full_body(bytes: Bytes) -> ProxyBody {
+    Full::new(bytes)
+        .map_err(|never: Infallible| -> std::io::Error { match never {} })
+        .boxed_unsync()
+}

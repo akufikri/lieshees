@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "expires_at": "2099-01-01T00:00:00Z",
+  "domains": [
+    {
+      "hostname": "app.example.test",
+      "upstream": "http://127.0.0.1:3000"
+    }
+  ]
+}

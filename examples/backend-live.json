@@ -1,0 +1,11 @@
+{
+  "bind": "127.0.0.1:8081",
+  "db_path": "examples/backend-live.sqlite3",
+  "snapshot_path": "examples/backend-live-snapshot.json",
+  "master_key_path": "examples/backend-live.master.key",
+  "master_key_id": "k1",
+  "snapshot_ttl_secs": 600,
+  "snapshot_refresh_secs": 30,
+  "secure_cookies": false,
+  "static_dir": "dashboard/dist"
+}
