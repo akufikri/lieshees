@@ -274,6 +274,12 @@ Make the change, run relevant verification, push the branch, and open a PR
 referencing the issue (`Closes #N`). Merge only after checks pass; do not commit
 development changes directly to `main`.
 
+GitHub Issues are written in English with complete, detailed information:
+context/goal, scope, requirements checklist, acceptance criteria,
+verification/test notes, dependencies/risks, out-of-scope items, and references
+where applicable. When importing or translating source notes, keep all
+technical constraints and open decisions rather than summarizing them away.
+
 ## License and third-party notices
 
 Project code is licensed under the [MIT License](LICENSE).
