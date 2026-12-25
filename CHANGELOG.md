@@ -2,6 +2,16 @@
 
 All notable changes to Lieshees are documented here.
 
+## [Unreleased]
+
+### Changed
+
+- Relicensed software from MIT to `AGPL-3.0-or-later` and documentation to
+  `CC-BY-SA-4.0`; commercial sale remains allowed, with source-availability and
+  ShareAlike obligations. The published `v0.1.0` snapshot remains MIT.
+- Added `LICENSING.md` and official license texts (`LICENSE`,
+  `LICENSES/CC-BY-SA-4.0.txt`).
+
 ## [0.1.0] - 2026-12-26
 
 Initial public release.

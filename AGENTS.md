@@ -229,8 +229,10 @@ before blaming CORS or the backend.
   `feat: ...`, `fix: ...`, `docs: ...`); do not move/delete release tags unless
   explicitly asked.
 - Current version is `0.1.0` (`Cargo.toml`, `package.json`, `CHANGELOG.md`,
-  GitHub release `v0.1.0`). Project code is MIT; bundled DM Sans (OFL 1.1) and
-  Lucide (ISC) notices live in `THIRD_PARTY_NOTICES.md` and `src/app/fonts/`.
+  GitHub release `v0.1.0`). Software is `AGPL-3.0-or-later`, documentation is
+  `CC-BY-SA-4.0`; full details are in `LICENSING.md`, `LICENSE` and
+  `LICENSES/CC-BY-SA-4.0.txt`. Bundled DM Sans (OFL 1.1) and Lucide (ISC)
+  notices live in `THIRD_PARTY_NOTICES.md` and `src/app/fonts/`.
 - When changing user-visible setup/configuration/API behavior, update README
   and CHANGELOG if it affects the release-facing contract.
 
