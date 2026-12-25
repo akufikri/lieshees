@@ -44,7 +44,7 @@ Report vulnerabilities in Lieshees project code and shipped configuration,
 including:
 
 - `crates/lieshees-core`, `crates/lieshees-guard`, and `crates/lieshees-backend`;
-- dashboard, API, and launcher script (`lieshees.sh`);
+- dashboard, API, and installer CLI (`bin/lieshees.mjs`);
 - authentication, TOTP/recovery codes, sessions, CSRF, bearer tokens, and
   role/authorization checks;
 - domain DNS verification, upstream validation, policy publication/rollback,

@@ -9,10 +9,23 @@
     "url": "https://github.com/akufikri/lieshees.git"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "node bin/lieshees.mjs dev",
+    "dev:web": "next dev",
     "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+    "start": "node bin/lieshees.mjs start",
+    "stop": "node bin/lieshees.mjs stop",
+    "status": "node bin/lieshees.mjs status",
+    "guard": "node bin/lieshees.mjs guard",
+    "logs": "node bin/lieshees.mjs logs",
+    "lieshees": "node bin/lieshees.mjs",
+    "lint": "eslint",
+    "test:cli": "node --test tests/lieshees-cli.test.mjs"
+  },
+  "bin": {
+    "lieshees": "./bin/lieshees.mjs"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
