@@ -236,7 +236,7 @@ pub(crate) async fn get_storage(
                     "events_days": 7,
                     "incidents_days": 90,
                     "audit_days": 365,
-                    "challenge_ttl_secs": 300,
+                    "challenge_ttl_secs": state.config.challenge_ttl_secs,
                     "decoy_ttl_secs": 3600,
                 },
             }))

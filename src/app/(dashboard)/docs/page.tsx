@@ -100,18 +100,35 @@ PATCH /api/v1/domains/{id}               -> { "upstream": "..." }`}</CodeBlock>
                 increments the snapshot version.
               </p>
               <p>
-                Current backend validation accepts only the{" "}
+                Policy documents support{" "}
                 <code className="text-foreground">
                   {'{"mode":"observe"}'}
                 </code>{" "}
-                policy document. Policy changes require a verified domain or an
-                active domain.
+                and rule-triggered challenge mode. Challenge rules define
+                comma-separated route scopes, trigger{" "}
+                <code className="text-foreground">managed</code> or{" "}
+                <code className="text-foreground">always</code>, an optional
+                static risk threshold, difficulty and variant. Publishing a
+                challenge policy includes the clearance public key in the Guard
+                snapshot.
               </p>
             </div>
             <CodeBlock>{`POST /api/v1/policies
 {
   "domain_id": "<uuid>",
   "document": { "mode": "observe" }
+}
+
+Challenge document:
+{
+  "mode": "challenge",
+  "challenge": {
+    "trigger": "managed",
+    "paths": ["/protected/*"],
+    "risk_threshold": 0.5,
+    "difficulty": "standard",
+    "variant": 7
+  }
 }
 
 POST /api/v1/policies/{id}/publish
@@ -139,6 +156,10 @@ GET  /api/v1/policies?domain_id=<uuid>&state=draft&limit=50`}</CodeBlock>
             <div className="mt-3 grid gap-1.5 text-sm">
               {[
                 ["GET /api/v1/summary", "Counts and snapshot version (alias: /metrics)"],
+                ["POST /api/v1/challenge/sessions", "Public visitor challenge issuance (opaque ID + HttpOnly binding cookie)"],
+                ["GET /api/v1/challenge/sessions/{id}", "Resume a bound active challenge observation"],
+                ["POST /api/v1/challenge/sessions/{id}/moves", "Server-validated move; atomic completion sets clearance"],
+                ["GET /api/v1/challenge/metrics", "Admin aggregate challenge counts and limits"],
                 ["GET /api/v1/traffic", "14-day event aggregates"],
                 ["GET /api/v1/events", "Stored events (read-only)"],
                 ["GET /api/v1/incidents", "Stored incidents (read-only)"],
@@ -169,9 +190,9 @@ GET  /api/v1/policies?domain_id=<uuid>&state=draft&limit=50`}</CodeBlock>
           <ul className="grid gap-2 text-sm leading-relaxed text-muted-foreground sm:grid-cols-2">
             {[
               "Live request telemetry ingestion is not implemented; traffic views aggregate stored events only.",
-              "Guard traffic throttling, temporary block rules and challenge actions are not implemented.",
-              "Server-side challenge verification and decoy routing are not implemented.",
-              "Active retention cleanup and backup automation are not implemented.",
+              "Guard traffic throttling and temporary block rules are not implemented.",
+              "Decoy routing is not implemented. Challenge verification uses server-authoritative state and offline Guard clearance checks, with bounded static request risk only (no ML/behavioral scoring or third-party attestation).",
+              "Expired challenge rows are purged on a periodic loop; backup automation and other retention cleanups are not implemented.",
               "Incident review mutations and analyst notes are not implemented.",
               "Master-key rotation and HTTP API-token management are not implemented.",
               "PostgreSQL, post-quantum cryptography and AI detection are not implemented.",

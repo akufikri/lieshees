@@ -1,8 +1,10 @@
 use std::sync::{Arc, Mutex};
 
 use crate::config::BackendConfig;
+use crate::crypto::MasterKey;
 use crate::db::{self, Db};
 use crate::error::BackendError;
+use crate::policy::parse_policy_document;
 use crate::timeutil::{after_secs, format_ts, now_rfc3339, now_utc};
 
 #[derive(Default)]
@@ -54,6 +56,15 @@ impl SnapshotState {
 pub struct SnapshotDomain {
     pub hostname: String,
     pub upstream: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<lieshees_core::challenge::ChallengeRule>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SnapshotClearanceKey {
+    pub kid: String,
+    pub algorithm: String,
+    pub public_key: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -61,6 +72,7 @@ pub struct SnapshotDoc {
     pub version: u64,
     pub expires_at: String,
     pub domains: Vec<SnapshotDomain>,
+    pub clearance_keys: Vec<SnapshotClearanceKey>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,10 +89,12 @@ pub async fn write_current(
     db: &Arc<Db>,
     config: &BackendConfig,
     state: &Arc<SnapshotState>,
+    master_key: &MasterKey,
 ) -> Result<Option<WrittenSnapshot>, BackendError> {
     let config = config.clone();
     let state = Arc::clone(state);
-    db.run(move |conn| write_current_sync(conn, &config, &state))
+    let clearance_seed = lieshees_core::challenge::derive_clearance_seed(master_key.key_bytes());
+    db.run(move |conn| write_current_sync(conn, &config, &state, &clearance_seed))
         .await
 }
 
@@ -89,8 +103,9 @@ pub fn write_current_sync(
     conn: &rusqlite::Connection,
     config: &BackendConfig,
     state: &SnapshotState,
+    clearance_seed: &[u8; 32],
 ) -> Result<Option<WrittenSnapshot>, BackendError> {
-    match write_inner(conn, config) {
+    match write_inner(conn, config, clearance_seed) {
         Ok(Some(written)) => {
             state.record_success(&written.written_at);
             Ok(Some(written))
@@ -106,22 +121,46 @@ pub fn write_current_sync(
 fn write_inner(
     conn: &rusqlite::Connection,
     config: &BackendConfig,
+    clearance_seed: &[u8; 32],
 ) -> Result<Option<WrittenSnapshot>, BackendError> {
     let mut stmt = conn.prepare(
-        "SELECT d.hostname, u.destination
+        "SELECT d.hostname, u.destination, p.policy_document
          FROM domains d
          JOIN upstreams u ON u.domain_id = d.id
+         LEFT JOIN policy_versions p
+           ON p.domain_id = d.id AND p.state = 'published'
          WHERE d.status = 'active'
          ORDER BY d.hostname",
     )?;
-    let domains: Vec<SnapshotDomain> = stmt
-        .query_map([], |row| {
-            Ok(SnapshotDomain {
-                hostname: row.get(0)?,
-                upstream: row.get(1)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut domains: Vec<SnapshotDomain> = Vec::new();
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (hostname, upstream, policy_document) = row?;
+        let challenge = match policy_document {
+            Some(text) => {
+                let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+                    BackendError::Internal(format!("stored policy document is invalid: {e}"))
+                })?;
+                parse_policy_document(&value)
+                    .map_err(|e| {
+                        BackendError::Internal(format!("stored policy document is invalid: {e}"))
+                    })?
+                    .challenge_rule()
+            }
+            None => None,
+        };
+        domains.push(SnapshotDomain {
+            hostname,
+            upstream,
+            challenge,
+        });
+    }
     if domains.is_empty() {
         return Ok(None);
     }
@@ -133,6 +172,11 @@ fn write_inner(
         version,
         expires_at: expires_at.clone(),
         domains,
+        clearance_keys: vec![SnapshotClearanceKey {
+            kid: lieshees_core::challenge::clearance_key_id().to_owned(),
+            algorithm: "Ed25519".to_owned(),
+            public_key: lieshees_core::challenge::clearance_public_key_b64(clearance_seed),
+        }],
     };
     let json = serde_json::to_string(&doc)
         .map_err(|e| BackendError::Internal(format!("snapshot serialization failed: {e}")))?;
@@ -209,7 +253,19 @@ mod tests {
             login_window_secs: 900,
             secure_cookies: true,
             static_dir: None,
+            challenge_ttl_secs: 300,
+            clearance_ttl_secs: 90,
+            challenge_max_moves: 60,
+            challenge_max_invalid_attempts: 5,
+            challenge_issue_per_session: 10,
+            challenge_issue_per_ip: 30,
+            challenge_issue_window_secs: 60,
+            challenge_cleanup_interval_secs: 60,
         }
+    }
+
+    fn clearance_seed() -> [u8; 32] {
+        lieshees_core::challenge::derive_clearance_seed(&[7u8; 32])
     }
 
     fn seed_active_domain(conn: &rusqlite::Connection, host: &str, upstream: &str) {
@@ -240,8 +296,9 @@ mod tests {
         let db = Db::open(&config.db_path).unwrap();
         let state = SnapshotState::default();
 
+        let seed = clearance_seed();
         let result = db
-            .run_sync(|conn| write_current_sync(conn, &config, &state))
+            .run_sync(|conn| write_current_sync(conn, &config, &state, &seed))
             .unwrap();
         assert!(result.is_none());
         assert!(!PathBuf::from(&config.snapshot_path).exists());
@@ -254,7 +311,7 @@ mod tests {
         .unwrap();
 
         let written = db
-            .run_sync(|conn| write_current_sync(conn, &config, &state))
+            .run_sync(|conn| write_current_sync(conn, &config, &state, &seed))
             .unwrap()
             .unwrap();
         assert_eq!(written.version, 4);
@@ -298,7 +355,8 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let result = db.run_sync(|conn| write_current_sync(conn, &config, &state));
+        let seed = clearance_seed();
+        let result = db.run_sync(|conn| write_current_sync(conn, &config, &state, &seed));
         assert!(result.is_err());
         assert!(!state.is_healthy());
     }

@@ -95,7 +95,7 @@ export const NAV_GROUPS: NavGroup[] = [
         href: "/challenge",
         icon: Castle,
         subtitle:
-          "Client-side practice preview; server-side challenge verification is not implemented yet.",
+          "Server-authoritative visitor challenge status, live metrics and a separate practice sandbox.",
       },
       {
         title: "Decoy environments",

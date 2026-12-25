@@ -33,6 +33,54 @@ pub struct BackendConfig {
     pub secure_cookies: bool,
     #[serde(default)]
     pub static_dir: Option<PathBuf>,
+    #[serde(default = "default_challenge_ttl_secs")]
+    pub challenge_ttl_secs: u64,
+    #[serde(default = "default_clearance_ttl_secs")]
+    pub clearance_ttl_secs: u64,
+    #[serde(default = "default_challenge_max_moves")]
+    pub challenge_max_moves: u64,
+    #[serde(default = "default_challenge_max_invalid_attempts")]
+    pub challenge_max_invalid_attempts: u32,
+    #[serde(default = "default_challenge_issue_per_session")]
+    pub challenge_issue_per_session: u32,
+    #[serde(default = "default_challenge_issue_per_ip")]
+    pub challenge_issue_per_ip: u32,
+    #[serde(default = "default_challenge_issue_window_secs")]
+    pub challenge_issue_window_secs: u64,
+    #[serde(default = "default_challenge_cleanup_interval_secs")]
+    pub challenge_cleanup_interval_secs: u64,
+}
+
+fn default_challenge_ttl_secs() -> u64 {
+    300
+}
+
+fn default_clearance_ttl_secs() -> u64 {
+    90
+}
+
+fn default_challenge_max_moves() -> u64 {
+    60
+}
+
+fn default_challenge_max_invalid_attempts() -> u32 {
+    5
+}
+
+fn default_challenge_issue_per_session() -> u32 {
+    10
+}
+
+fn default_challenge_issue_per_ip() -> u32 {
+    30
+}
+
+fn default_challenge_issue_window_secs() -> u64 {
+    60
+}
+
+fn default_challenge_cleanup_interval_secs() -> u64 {
+    60
 }
 
 fn default_bind() -> SocketAddr {
@@ -167,6 +215,46 @@ impl BackendConfig {
                 "login_window_secs must be between 1 and 86400".into(),
             ));
         }
+        if !(30..=300).contains(&self.challenge_ttl_secs) {
+            return Err(ConfigError::Invalid(
+                "challenge_ttl_secs must be between 30 and 300".into(),
+            ));
+        }
+        if !(10..=120).contains(&self.clearance_ttl_secs)
+            || self.clearance_ttl_secs >= self.challenge_ttl_secs
+        {
+            return Err(ConfigError::Invalid(
+                "clearance_ttl_secs must be between 10 and 120 and less than challenge_ttl_secs"
+                    .into(),
+            ));
+        }
+        if !(24..=1000).contains(&self.challenge_max_moves) {
+            return Err(ConfigError::Invalid(
+                "challenge_max_moves must be between 24 and 1000".into(),
+            ));
+        }
+        if !(1..=100).contains(&self.challenge_max_invalid_attempts) {
+            return Err(ConfigError::Invalid(
+                "challenge_max_invalid_attempts must be between 1 and 100".into(),
+            ));
+        }
+        if !(1..=10_000).contains(&self.challenge_issue_per_session)
+            || !(1..=10_000).contains(&self.challenge_issue_per_ip)
+        {
+            return Err(ConfigError::Invalid(
+                "challenge issue limits must be between 1 and 10000".into(),
+            ));
+        }
+        if !(1..=3600).contains(&self.challenge_issue_window_secs) {
+            return Err(ConfigError::Invalid(
+                "challenge_issue_window_secs must be between 1 and 3600".into(),
+            ));
+        }
+        if !(1..=3600).contains(&self.challenge_cleanup_interval_secs) {
+            return Err(ConfigError::Invalid(
+                "challenge_cleanup_interval_secs must be between 1 and 3600".into(),
+            ));
+        }
         if let Some(static_dir) = &self.static_dir {
             if static_dir.as_os_str().is_empty() {
                 return Err(ConfigError::Invalid(
@@ -229,6 +317,14 @@ mod tests {
         assert_eq!(config.login_window_secs, 900);
         assert!(config.secure_cookies);
         assert!(config.static_dir.is_none());
+        assert_eq!(config.challenge_ttl_secs, 300);
+        assert_eq!(config.clearance_ttl_secs, 90);
+        assert_eq!(config.challenge_max_moves, 60);
+        assert_eq!(config.challenge_max_invalid_attempts, 5);
+        assert_eq!(config.challenge_issue_per_session, 10);
+        assert_eq!(config.challenge_issue_per_ip, 30);
+        assert_eq!(config.challenge_issue_window_secs, 60);
+        assert_eq!(config.challenge_cleanup_interval_secs, 60);
     }
 
     #[test]
@@ -277,6 +373,21 @@ mod tests {
 
         let mut value = base_config();
         value["master_key_id"] = serde_json::json!("bad key id");
+        let config: BackendConfig = serde_json::from_value(value).unwrap();
+        assert!(config.validate().is_err());
+
+        let mut value = base_config();
+        value["challenge_ttl_secs"] = serde_json::json!(301);
+        let config: BackendConfig = serde_json::from_value(value).unwrap();
+        assert!(config.validate().is_err());
+
+        let mut value = base_config();
+        value["clearance_ttl_secs"] = serde_json::json!(300);
+        let config: BackendConfig = serde_json::from_value(value).unwrap();
+        assert!(config.validate().is_err());
+
+        let mut value = base_config();
+        value["challenge_max_moves"] = serde_json::json!(16);
         let config: BackendConfig = serde_json::from_value(value).unwrap();
         assert!(config.validate().is_err());
     }

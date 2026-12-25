@@ -22,10 +22,14 @@ pub enum BackendError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("expired: {0}")]
+    Expired(String),
     #[error("unauthorized")]
     Unauthorized,
     #[error("forbidden")]
     Forbidden,
+    #[error("forbidden: {0}")]
+    ForbiddenMessage(String),
     #[error("rate limited; retry after {retry_after} seconds")]
     RateLimited { retry_after: u64 },
     #[error("snapshot write failed: {0}")]
@@ -144,8 +148,12 @@ impl ApiError {
             BackendError::Validation(msg) => ApiError::validation_failed(msg),
             BackendError::NotFound(msg) => ApiError::not_found(msg),
             BackendError::Conflict(msg) => ApiError::conflict(msg),
+            BackendError::Expired(msg) => ApiError::new(StatusCode::GONE, "conflict", msg),
             BackendError::Unauthorized => ApiError::unauthorized(),
             BackendError::Forbidden => ApiError::forbidden(),
+            BackendError::ForbiddenMessage(msg) => {
+                ApiError::new(StatusCode::FORBIDDEN, "forbidden", msg)
+            }
             BackendError::RateLimited { retry_after } => {
                 let mut e = ApiError::new(
                     StatusCode::TOO_MANY_REQUESTS,

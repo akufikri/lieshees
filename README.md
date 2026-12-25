@@ -29,6 +29,7 @@ is not implemented.
 - [Releases and versions](#releases-and-versions)
 - [Manual setup](#manual-setup)
 - [Architecture](#architecture)
+- [Visitor challenge flow](#visitor-challenge-flow)
 - [Backend API](#backend-api)
 - [Runtime files and security](#runtime-files-and-security)
 - [Verification](#verification)
@@ -226,10 +227,71 @@ Admin/API client -> Rust backend API -> SQLite
   snapshot rather than querying the database per request.
 - **Backend:** Rust control plane with SQLite storage, admin API, auth,
   domains, policies, audit and snapshot publication.
-- **Dashboard:** Next.js static export for domain/policy management and
-  read-only operational views.
+- **Dashboard:** Next.js static export for domain/policy management,
+  challenge status/metrics and read-only operational views.
 - **Installer CLI:** `bin/lieshees.mjs` manages build, runtime initialization,
   first-run admin creation, process lifecycle, health checks and logs.
+
+## Visitor challenge flow
+
+Published domain policies support `{"mode":"observe"}` (unchanged pass-through)
+or a rule-triggered `challenge` document:
+
+```json
+{
+  "mode": "challenge",
+  "challenge": {
+    "trigger": "managed",
+    "paths": ["/protected/*", "/checkout/*"],
+    "risk_threshold": 0.5,
+    "difficulty": "standard",
+    "variant": 7
+  }
+}
+```
+
+- **Managed / always:** `managed` triggers when a route scope matches and the
+  request's bounded static risk meets the optional threshold (non-GET/HEAD
+  methods +0.4, missing `Accept` +0.3, missing `User-Agent` +0.3; clean browser
+  GET traffic scores 0). A blank threshold triggers on any matched route.
+  `always` challenges every matched route.
+- **Server authority:** the backend generates the maze with a CSPRNG seed,
+  stores opaque-session-hash state in SQLite and validates every N/S/E/W move.
+  Responses contain only a minimal partial observation (position, discovered
+  cells, budget) and never the seed, full grid, answer path or a client
+  `solved` flag. `POST /api/v1/challenge/sessions` issues an opaque UUID plus
+  an HttpOnly `SameSite=Lax` binding cookie; TTL defaults to 300 seconds.
+- **Limits and atomicity:** valid moves default to 60 and invalid attempts to
+  5; generated layouts are constrained so their shortest required route fits
+  within the budget with exploration room. Issuance is limited to 10/min per
+  session and 30/min per IP; limits return `429` with `Retry-After`. Completion
+  uses an atomic conditional `consumed_at` update, so concurrent finishing
+  moves produce exactly one `200` and one `409`. Expired sessions return `410`
+  and are purged by a periodic cleanup loop.
+- **Offline clearance:** completion issues an Ed25519-signed, host/scope/
+  binding/challenge-bound clearance token in an HttpOnly cookie (default 90s,
+  shorter than the challenge TTL). The public verification key is published in
+  the Guard snapshot; Guard verifies signature, host, route scope, expiry,
+  binding and cache replay state offline without a database query. Clearance
+  cookies are stripped before requests reach the protected upstream. A valid
+  clearance is reusable by the same browser binding until its short TTL and
+  does not bypass application authentication/authorization.
+- **Accessibility:** the Guard interstitial renders the server observation and
+  exposes labelled N/W/E/S buttons, keyboard arrows, visible focus,
+  reduced-motion support and a text-only mode using the same API endpoints,
+  TTL, invalid attempts, single-use consumption and move caps. Static/runtime
+  assets are exempt by default to avoid challenge loops.
+- **Guard configuration:** `challenge_backend_url` points Guard's public
+  `/api/v1/challenge/*` proxy at the backend; `challenge_frame_ancestors`
+  lists allowed iframe parent origins for embedding. Same-origin/first-party
+  embedding is preferred. Cross-site third-party cookie blocking or
+  partitioned storage is a deployment limitation; test it on the target
+  browser before relying on cross-site iframes.
+- **Honest limits:** risk scoring is bounded static request traits only (no
+  ML, behavioral time-series or vendor attestation). The Guard replay cache is
+  in-memory and bounded; strict global one-shot redemption across Guard
+  restarts or multiple instances requires a future shared store or explicit
+  backend exchange.
 
 ## Backend API
 
@@ -239,6 +301,10 @@ Admin/API client -> Rust backend API -> SQLite
   `POST /api/v1/domains/{id}/verification`, `POST /api/v1/domains/{id}/verify`
 - Policies: `GET, POST /api/v1/policies`, `GET /api/v1/policies/{id}`,
   `POST /api/v1/policies/{id}/publish`, `POST /api/v1/policies/{id}/rollback`
+- Challenge (public visitor flow): `POST /api/v1/challenge/sessions`,
+  `GET /api/v1/challenge/sessions/{id}`,
+  `POST /api/v1/challenge/sessions/{id}/moves`
+- Challenge metrics (admin): `GET /api/v1/challenge/metrics`
 - Operations: `GET /api/v1/events`, `/api/v1/incidents`, `/api/v1/metrics`,
   `/api/v1/audit`, `/api/v1/traffic`, `/api/v1/rate-limits`,
   `/api/v1/decoy`, `/api/v1/storage`, `/api/v1/security`, `/api/v1/settings`
@@ -293,17 +359,20 @@ curl http://127.0.0.1:8081/
 **Implemented and usable:** admin authentication with Argon2id, TOTP and
 recovery codes; session cookies with CSRF protection; bearer tokens and logout;
 domain draft creation with DNS TXT verification, token reissue and upstream
-editing; policy drafts, publish and rollback; read-only Events, Incidents,
-Audit, Traffic, rate-limit, decoy, storage, security and settings views;
-backend health endpoints and Guard metrics; summary alias for metrics; the Node
-installer CLI.
+editing; policy drafts, publish and rollback with `observe` or challenge rules;
+server-authoritative challenge sessions, atomic completion, signed clearance
+cookies, Guard interstitial verification and accessible text-only controls;
+read-only Events, Incidents, Audit, Traffic, rate-limit, decoy, storage,
+security and settings views; backend health endpoints and Guard metrics;
+summary alias for metrics; the Node installer CLI.
 
 **Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
-decoy routing, active retention cleanup, master-key rotation, server-side
-challenge verification, backup automation, PostgreSQL, post-quantum
-cryptography and AI detection. Policy publication currently documents
-`{"mode":"observe"}` only. Pages whose backend mutation APIs are not implemented
-stay read-only and say so in the UI.
+decoy routing, backup automation, master-key rotation, PostgreSQL, post-quantum
+cryptography, ML/behavioral risk scoring, third-party attestation adapters, and
+a shared cross-instance strict one-shot clearance replay store. Challenge
+issuance cleanup is implemented for expired rows; other retention cleanups
+remain pending. Pages whose backend mutation APIs are not implemented stay
+read-only and say so in the UI.
 
 **Non-goals:** Lieshees does not replace application authentication,
 authorization, validation or patching; the current prototype makes no hosted

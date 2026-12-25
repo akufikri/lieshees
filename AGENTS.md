@@ -118,7 +118,11 @@ Admin/API client -> Rust backend API -> SQLite
 
 - Local backend config schema: `bind`, `db_path`, `snapshot_path`,
   `master_key_path`, `master_key_id`, `snapshot_ttl_secs`,
-  `snapshot_refresh_secs`, `secure_cookies`, optional `static_dir`.
+  `snapshot_refresh_secs`, `secure_cookies`, optional `static_dir`, and
+  challenge options (`challenge_ttl_secs`, `clearance_ttl_secs`,
+  `challenge_max_moves`, `challenge_max_invalid_attempts`,
+  `challenge_issue_per_session`, `challenge_issue_per_ip`,
+  `challenge_issue_window_secs`, `challenge_cleanup_interval_secs`).
   `static_dir` must exist before backend startup; build the dashboard first.
 - Create an admin by piping one password line (minimum 12 characters) to
   `lieshees-backend create-admin --config <cfg> --username <name>`. TOTP secret
@@ -131,10 +135,31 @@ Admin/API client -> Rust backend API -> SQLite
   `/api/v1/summary` as an alias of `/api/v1/metrics` (same handler) because
   browser extensions such as Ghostery can block `/api/v1/metrics` with
   `net::ERR_BLOCKED_BY_CLIENT` even when the backend is healthy.
+- Policy documents accept `{"mode":"observe"}` and
+  `{"mode":"challenge","challenge":{...}}`; challenge rules include `trigger`
+  (`managed`/`always`), bounded route `paths`, optional static `risk_threshold`,
+  `difficulty`, and `variant` (0..=7; variant 7 uses the rune-gate twist).
+  Publishing writes challenge rules and the Ed25519 clearance public key into
+  the Guard snapshot.
+- Public visitor challenge endpoints live under `/api/v1/challenge/sessions`
+  (no admin auth/CSRF): issuance sets an HttpOnly `SameSite=Lax` binding cookie;
+  moves return structured outcomes and completion sets the signed HttpOnly
+  clearance cookie. `GET /api/v1/challenge/metrics` is admin-only aggregate data.
+  Never log/return raw binding tokens, clearance tokens, seeds, full grids,
+  answer paths, or accept a client `solved` proof.
+- Guard verifies clearance offline against snapshot keys (signature, host,
+  scope, expiry, binding, replay cache), serves the self-contained
+  `challenge_page.html` interstitial (accessible text-only mode + buttons), and
+  proxies `/api/v1/challenge/*` to `challenge_backend_url`. `challenge_frame_ancestors`
+  controls CSP `frame-ancestors`; strip internal `x-lieshees-*` headers and
+  binding/clearance cookies before forwarding upstream. Guard must never query
+  the database per request.
 - Keep honestly unimplemented surfaces read-only with clear labels: events/
-  incidents mutations, traffic throttling rules, server-side challenge
-  verification, decoy routing, retention cleanup, master-key rotation, HTTP
-  token management. Do not fake these with mocks.
+  incidents mutations, traffic throttling rules, decoy routing, backup/other
+  retention cleanup, master-key rotation, HTTP token management, ML/behavioral
+  risk scoring and third-party attestation adapters. Do not fake these with
+  mocks. The dashboard `/challenge` page shows live backend metrics and keeps
+  its client-side practice dungeon explicitly labeled as a sandbox.
 - When changing API response shapes, update `src/lib/types.ts`, schemas in
   `src/lib/schemas.ts`, affected hooks/pages and relevant backend tests together.
 - Preserve security boundaries: validate host/upstream inputs, keep secrets

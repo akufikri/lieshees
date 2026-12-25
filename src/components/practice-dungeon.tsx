@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowLeft,
@@ -46,6 +46,7 @@ export function PracticeDungeon() {
   const [difficulty, setDifficulty] = useState(0);
   const [px, setPx] = useState(1);
   const [py, setPy] = useState(1);
+  const directionControlsRef = useRef<HTMLDivElement>(null);
   const [feedback, setFeedback] = useState(
     "Row 2, column 2. Exit at row 6, column 10.",
   );
@@ -138,7 +139,11 @@ export function PracticeDungeon() {
         )}
       </div>
 
-      <div className="mt-4 flex flex-wrap justify-center gap-2">
+      <div
+        ref={directionControlsRef}
+        className="mt-4 flex flex-wrap justify-center gap-2"
+        aria-label="Practice direction controls"
+      >
         {DIRECTIONS.map((direction) => {
           const Icon = direction.icon;
           return (
@@ -176,14 +181,17 @@ export function PracticeDungeon() {
       <div className="mt-4 flex justify-center">
         <Button
           variant="outline"
-          onClick={() =>
+          onClick={() => {
+            directionControlsRef.current
+              ?.querySelector<HTMLButtonElement>("button")
+              ?.focus();
             setFeedback(
-              "Accessible alternative selected in this preview. Server-side alternative handling is not implemented.",
-            )
-          }
+              "Practice sandbox only. Direction controls are focused below; this preview does not create a server challenge or clearance.",
+            );
+          }}
         >
           <Route />
-          Use accessible alternative
+          Show practice direction controls
         </Button>
       </div>
     </div>
