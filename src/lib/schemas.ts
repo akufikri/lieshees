@@ -1,0 +1,77 @@
+import { z } from "zod";
+
+export function isValidUpstream(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (!url.hostname) return false;
+    if (url.username || url.password) return false;
+    if (url.search || url.hash) return false;
+    return url.pathname === "" || url.pathname === "/";
+  } catch {
+    return false;
+  }
+}
+
+const upstreamSchema = z
+  .string()
+  .trim()
+  .min(1, "Enter an upstream origin.")
+  .max(2048, "Upstream origin is too long.")
+  .refine(
+    isValidUpstream,
+    "Use an http:// or https:// origin with no credentials, path, query or fragment.",
+  );
+
+export const loginSchema = z
+  .object({
+    username: z
+      .string()
+      .trim()
+      .min(1, "Username is required.")
+      .max(128, "Username is too long."),
+    password: z
+      .string()
+      .min(1, "Password is required.")
+      .max(1024, "Password is too long."),
+    mode: z.enum(["totp", "recovery"]),
+    factor: z.string().trim().min(1, "Authentication code is required."),
+  })
+  .superRefine((values, ctx) => {
+    if (values.mode === "totp" && !/^\d{6}$/.test(values.factor)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["factor"],
+        message: "Enter the 6-digit authenticator code.",
+      });
+    }
+  });
+
+export type LoginFormValues = z.infer<typeof loginSchema>;
+
+export const domainCreateSchema = z.object({
+  hostname: z
+    .string()
+    .trim()
+    .min(1, "Enter a domain name.")
+    .max(253, "Domain name is too long.")
+    .regex(
+      /^[A-Za-z0-9.-]+$/,
+      "Use an ASCII hostname without scheme, port or path.",
+    ),
+  upstream: upstreamSchema,
+});
+
+export type DomainCreateValues = z.infer<typeof domainCreateSchema>;
+
+export const domainEditSchema = z.object({
+  upstream: upstreamSchema,
+});
+
+export type DomainEditValues = z.infer<typeof domainEditSchema>;
+
+export const policyCreateSchema = z.object({
+  domain_id: z.string().min(1, "Select a verified domain."),
+});
+
+export type PolicyCreateValues = z.infer<typeof policyCreateSchema>;

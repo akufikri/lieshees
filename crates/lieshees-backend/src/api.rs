@@ -303,6 +303,7 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/events", get(list_events))
         .route("/incidents", get(list_incidents))
         .route("/metrics", get(get_metrics))
+        .route("/summary", get(get_metrics))
         .route("/audit", get(list_audit))
         .route("/traffic", get(get_traffic))
         .route("/rate-limits", get(get_rate_limits))
