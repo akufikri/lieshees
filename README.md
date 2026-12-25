@@ -259,6 +259,21 @@ stay read-only and say so in the UI.
 authorization, validation or patching; the current prototype makes no hosted
 multi-tenant isolation claim; and there are no "quantum-proof" guarantees.
 
+## Contributing workflow
+
+Every request is tracked in a GitHub Issue first. Development work must use a
+new branch from up-to-date `main` before merging back:
+
+```bash
+git switch main
+git pull --ff-only
+git switch -c feat/<issue-number>-<short-slug>   # or fix/, docs/, refactor/
+```
+
+Make the change, run relevant verification, push the branch, and open a PR
+referencing the issue (`Closes #N`). Merge only after checks pass; do not commit
+development changes directly to `main`.
+
 ## License and third-party notices
 
 Project code is licensed under the [MIT License](LICENSE).

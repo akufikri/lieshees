@@ -206,6 +206,20 @@ before blaming CORS or the backend.
 - `create-admin` fails: password under 12 characters or admin already exists.
   Check runtime database/admin file; do not overwrite user data.
 
+## Git workflow (mandatory)
+
+- **Issue first:** every request must be written or linked to a GitHub Issue before work starts; use the issue number in branch, commit and PR references. Track work in the issue body/checklists.
+- **Branch first:** never edit or commit development changes directly on `main`. Before any feat, fix, refactor, docs, test, chore or config change:
+  ```bash
+  git switch main
+  git pull --ff-only
+  git switch -c <type>/<issue-number>-<short-slug>
+  ```
+  Examples: `feat/1-server-challenge`, `fix/27-csrf-refresh`, `docs/2-branch-workflow`.
+- Commit on the feature branch, run the checks covering the change, then push the branch and open a PR that references the issue (`Closes #N` or `Refs #N`).
+- Merge to `main` only through the PR after verification; delete the branch after merge. Do not bypass this with a direct push to `main`.
+- Do not overwrite unrelated user changes in the working tree; if the branch already exists or worktree is dirty, adapt without discarding others' work.
+
 ## Repo, release and license conventions
 
 - Do not commit generated/ignored files: `node_modules/`, `.next/`, `out/`,
