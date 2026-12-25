@@ -269,6 +269,10 @@ multi-tenant isolation claim; and there are no "quantum-proof" guarantees.
 
 ## Contributing workflow
 
+Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full contributor guide
+(contribution scope, issue content, PR ownership/readiness, verification,
+licensing, and review expectations).
+
 Every request is tracked in a GitHub Issue first. Development work must use a
 new branch from up-to-date `main` before merging back:
 

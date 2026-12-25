@@ -20,6 +20,9 @@ All notable changes to Lieshees are documented here.
 - Replaced `lieshees.sh` with the cross-platform Node.js CLI
   `bin/lieshees.mjs` (package `bin` + `pnpm start|dev|guard|status|stop|logs`
   scripts, no new dependencies) and added CLI smoke/E2E tests.
+- Added `CONTRIBUTING.md` covering contribution scope, issue quality, branch/PR
+  workflow, human ownership/readiness, verification evidence, code/docs
+  expectations, licensing, and review process.
 
 ## [0.1.0] - 2026-12-26
 
