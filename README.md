@@ -1,8 +1,4 @@
-<p align="center">
-  <img src="assets/branding/lieshees-logo.png" alt="Lieshees" width="420">
-</p>
-
-# Lieshees
+# 🛡️ Lieshees
 
 A self-hosted web defense and deception gateway. The Rust workspace contains
 `lieshees-core`, `lieshees-guard`, and `lieshees-backend`; an Astro 7 dashboard
