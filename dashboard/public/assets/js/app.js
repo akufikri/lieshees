@@ -439,7 +439,10 @@ const domains = [
   notes: "",
 }));
 const names = () => domains.map((d) => d.name);
-const selected = (d) => scope === all || scope === d;
+const selected = (d) =>
+  scope === all ||
+  scope === d ||
+  (LIVE_SCOPE_PAGES.includes(pg) && !names().includes(scope));
 const domainPick = (v = scope) => pick("domain", "Domain", names(), v);
 const actions = [
   "Allowed",
@@ -1143,7 +1146,7 @@ function overview() {
     incidentsHtml = scoped.length
       ? table(
           ["Incident", "Domain", "Status", "Opened", "Action"],
-          liveIncidentRows(scoped.slice(0, 4), true),
+          liveIncidentRows(scoped.slice(0, 4), true).map((cells) => [cells]),
         )
       : emptyBox("No incidents have been recorded yet.");
   } else incidentsHtml = loadingBox("recent incidents");
@@ -1154,7 +1157,7 @@ function overview() {
     domainsHtml = scopedDomains.length
       ? table(
           ["Domain", "Status", "Verification", "Upstream", "Policy", "Actions"],
-          liveDomainRows(scopedDomains, true),
+          liveDomainRows(scopedDomains, true).map((cells) => [cells]),
           "No domains match this scope.",
         )
       : emptyBox(
@@ -1187,7 +1190,15 @@ function filtered(rows) {
       ([k, v]) =>
         !v ||
         (k === "q"
-          ? Object.values(x).join(" ").toLowerCase().includes(v.toLowerCase())
+          ? [
+              ...Object.values(x).map((val) =>
+                typeof val === "string" ? val : JSON.stringify(val ?? ""),
+              ),
+              x.domain_id ? domainHost(x.domain_id) : "",
+            ]
+              .join(" ")
+              .toLowerCase()
+              .includes(v.toLowerCase())
           : x[k] === v),
     ),
   );
@@ -1333,7 +1344,7 @@ function domainPage() {
                 "Details",
                 "Actions",
               ],
-              liveDomainRows(list.slice(0, limit)),
+              liveDomainRows(list.slice(0, limit)).map((cells) => [cells]),
             )
           : emptyBox(
               s.items.length
@@ -2774,7 +2785,7 @@ function settings() {
         "Signed-in account",
         table(
           ["Username", "Role"],
-          [[esc(u.username || "—"), esc(roleLabel())]],
+          [[[esc(u.username || "—"), esc(roleLabel())]]],
         ) + info("Administrator accounts are managed by the backend CLI, not from this dashboard."),
       ) +
       "</div>",

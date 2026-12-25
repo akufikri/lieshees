@@ -1,46 +1,89 @@
-# Lieshees · Dashboard prototype (Astro)
+# Lieshees · Dashboard (Astro)
 
-Prototipe interaktif untuk satu instalasi self-hosted dengan beberapa domain. Antarmuka berbahasa Inggris dan menggunakan tema terang. Seluruh data, pemeriksaan, peristiwa serta tindakan administratif merupakan simulasi lokal. Proyek ini adalah situs Astro statis dengan aset lokal; tidak ada koneksi ke origin, layanan keamanan, backend, API, CDN, maupun aset eksternal.
+Dasbor operasi Lieshees: situs Astro statis dengan aset lokal yang terhubung ke API backend Lieshees pada origin yang sama (`/api/v1/...` dan `/health/...`). Tidak ada CDN, aset eksternal, atau telemetri Astro.
 
-## Menjalankan
+## Menjalankan bersama backend lokal
 
-Prasyarat: Node.js 22.23.4 atau lebih baru dan npm.
+1. Build frontend:
 
 ```sh
+cd dashboard
 npm install
-npm run dev      # server pengembangan lokal
-npm run build    # build statis ke dist/
-npm run preview  # sajikan hasil dist/ secara lokal
+npm run build      # menghasilkan dashboard/dist/
 ```
 
-`npm run dev` menjalankan server pengembangan lokal (default http://localhost:4321). `npm run build` menghasilkan situs statis di folder `dist/`; folder tersebut dapat disajikan oleh file server statis apa pun tanpa internet. Script npm menonaktifkan telemetri Astro (`ASTRO_TELEMETRY_DISABLED=1`), dan `astro.config.mjs` mematikan dev toolbar serta prefetch.
+2. Jalankan backend Lieshees dengan `static_dir` mengarah ke `dashboard/dist` (path absolut) agar backend menyajikan dasbor dan API pada origin yang sama. Contoh konfigurasi (`config.json`):
 
-## Skenario penggunaan
+```json
+{
+  "bind": "127.0.0.1:8081",
+  "db_path": "/path/ke/data/lieshees.db",
+  "snapshot_path": "/path/ke/data/snapshot.json",
+  "master_key_path": "/path/ke/data/master.key",
+  "static_dir": "/path/ke/lieshees/dashboard/dist",
+  "secure_cookies": false
+}
+```
 
-1. Overview — pilih domain di header dan rentang waktu. Grafik membagi volume menjadi 48 interval. Sumbu kiri untuk trafik normal dan kanan untuk tinjauan serta blokir. Arahkan pointer atau fokuskan grafik dan tekan panah kiri/kanan. Tabel menampilkan contoh rekaman dari snapshot 25 Desember 2026 pukul 12.00 UTC.
-2. Domains — coba app.example dan https://origin.example. Baris baru menunggu verifikasi. Buka menu baris untuk menyimulasikan dua pemeriksaan, lalu pilih Edit domain untuk mengaktifkan proteksi contoh. Perubahan origin membatalkan status verifikasi.
-3. Traffic → Request details → Related event → Related incident. Catat hasil tinjauan, ubah status atau pilih Mark as false positive. Di Security events coba pencarian ID, filter dan Load more.
-4. Policies — buat draft, bandingkan dengan versi terbit dan pilih Publish. Pilih Rollback pada versi arsip untuk membuat versi baru berdasarkan arsip tersebut. Setiap draft berisi satu pilihan aturan contoh.
-5. Rate limiting — buat atau edit aturan, lalu uji jumlah permintaan pada Simulation preview. Pengecualian hanya berupa catatan contoh.
-6. Dungeon challenge — pilih domain dan konfigurasi. Setiap peta dibuat secara algoritmik dari seed 32-bit; pilih difficulty Easy/Standard dan varian Auto atau salah satu dari 8 varian (Braided tunnels, Room network, Cavern, Pillared hall, Concentric rings, Spiral keep, Broken lattice, Serpentine path). Klik area permainan lalu gunakan tombol panah atau kontrol layar. Tujuannya mencapai bendera. Tekan New layout untuk seed dan peta baru, atau Restart position untuk mengulang peta yang sama dari posisi awal. Pada difficulty Standard sebagian seed memakai twist rune gate: bendera terkunci sampai rune diambil. Seed, varian, dan status twist/exit tampil sebagai teks, sementara area feedback mengumumkan dinding, gate terkunci, rune diambil, dan penyelesaian. Gunakan Use alternative untuk melewati permainan. Latihan tidak memiliki batas waktu atau efek gerakan. Parameter sesi hanya bagian dari konfigurasi simulasi.
-7. Decoy environments — jelajahi empat template dan batas sumber daya. Tidak ada layanan tiruan yang dijalankan.
-8. System health — pilih skenario peringatan. Dampaknya hanya terlihat di halaman tersebut. Cek Storage and retention, Security and keys, Audit logs dan Settings untuk alur administrasi.
-9. Ctrl atau Cmd + K membuka pencarian. Escape menutup dialog. Navigasi layar kecil melalui tombol menu.
+3. Buat akun admin (password dibaca dari satu baris stdin; keluaran menampilkan secret TOTP dan recovery code sekali):
 
-## Data dan batas penggunaan
+```sh
+printf '%s\n' 'kata-sandi-kuat' | cargo run -p lieshees-backend -- create-admin --config config.json --username admin
+cargo run -p lieshees-backend -- serve --config config.json
+```
 
-Gunakan nilai fiktif. Jangan masukkan password, token, kunci atau informasi pribadi. Seluruh perubahan data dan catatan hanya ada dalam memori tab. Muat ulang untuk mengembalikan contoh awal. localStorage hanya menyimpan pilihan halaman dan status pemberitahuan yang ditutup. Prototipe ini tidak memproses trafik nyata, menyimpan rahasia, menguji keamanan atau menerapkan kebijakan.
+4. Buka `http://127.0.0.1:8081/` (sesuai `bind`).
 
-## Mengembangkan
+Catatan `secure_cookies`: default backend adalah `true`, yang memakai cookie `__Host-lieshees_admin` (wajib HTTPS). Untuk pengembangan lokal via `http://localhost`/`http://127.0.0.1`, set `secure_cookies: false` agar cookie sesi `lieshees_admin` bisa dipakai. Di belakang HTTPS, biarkan `true`. Cookie sesi selalu `HttpOnly`, `SameSite=Strict`, `Path=/`.
 
-- Proyek Astro berada di folder ini. `src/pages/index.astro` memuat kerangka semantik (`aside`, `#shell`, `header`, `main#main`, `dialog`, `#toast`) dan memuat aset lokal dari `/assets/`: `css/tailwind.css`, `css/style.css`, serta script `js/icons.js`, `js/dungeon.js`, dan `js/app.js`.
-- `public/assets/` berisi aset runtime browser yang disalin apa adanya ke `dist/assets/` saat build: CSS, JS, font `dm.woff2`, dan lisensi. Astro tidak memproses atau mem-bundle ulang aset tersebut, sehingga perilaku UI tetap sama dan tidak ada CDN.
-- `public/assets/js/app.js` berisi data contoh, tampilan, interaksi, dan integrasi dungeon. `public/assets/js/icons.js` berisi subset SVG Lucide.
-- `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi yang mengekspor `LiesheesDungeon` (`variants`, `difficulties`, `create`, `begin`, `step`). Setiap varian konkret memakai algoritma pembangkitan berbeda (braided recursive-backtracker, rooms+corridors, cellular automata, pillared hall, concentric rings, spiral, broken lattice, serpentine) dari seed; seed, difficulty, dan varian selalu deterministik. Modul memvalidasi batas, konektivitas, jarak minimum start ke exit, serta twist rune gate.
-- `public/assets/css/style.css` mengatur visual dan breakpoint. Grid dungeon memakai variabel CSS `--cols` yang diisi dari lebar peta (11 untuk Easy, 15 untuk Standard). `public/assets/css/tailwind.css` sudah dikompilasi dan tidak perlu build ulang.
-- `astro.config.mjs` memakai `output: "static"`, `prefetch: false`, dan `devToolbar: { enabled: false }`; tidak ada adapter, integrasi, atau CDN. Backend belum terhubung; seluruh data dan aksi tetap simulasi lokal di memori tab.
-- Pengujian modul dungeon ada di `tests/dungeon.test.cjs` dan memuat `../public/assets/js/dungeon.js`. Dari folder proyek jalankan `node --test tests/dungeon.test.cjs`. Cek sintaks dapat dilakukan dengan `node --check public/assets/js/dungeon.js` dan `node --check public/assets/js/app.js`.
-- Verifikasi build: `npm run build` menghasilkan `dist/index.html` dan `dist/assets/...`; `npm run preview` menyajikan folder `dist/` secara lokal.
-- Font DM Sans dan ikon Lucide disertai lisensi di `public/assets/`. Ilustrasi kastel dibuat dengan SVG. Metode desain Unslop oleh Damir Sokolovsky (@heydamir), CC BY 4.0.
+Untuk pengembangan UI tanpa backend, `npm run dev` (default `http://localhost:4321`) tetap bisa dipakai; layar login akan menampilkan pesan bahwa backend tidak dapat dijangkau karena fetch ke `/api/v1/...` tidak memiliki backend pada origin tersebut.
+
+## Alur autentikasi
+
+- Saat halaman dibuka, dasbor memanggil `GET /api/v1/auth/session` (cookie sesi) untuk memeriksa identitas.
+- Jika belum ada sesi (401), backend tidak dapat dijangkau, atau sesi ada tetapi `sessionStorage` tab ini tidak memiliki CSRF token, layar login ditampilkan menggantikan dasbor.
+- Login: `POST /api/v1/auth/login` dengan `{username, password, totp_code}` atau `{username, password, recovery_code}`. Pilih metode **Authenticator code (TOTP)** untuk kode 6 digit dari aplikasi autentikator, atau **Recovery code** untuk satu recovery code sekali pakai. Backend menolak bila keduanya diisi atau keduanya kosong.
+- Setelah sukses, `csrf_token` dan `user` disimpan di `sessionStorage` tab (`lieshees-csrf`, `lieshees-user`); cookie sesi diset backend sebagai `HttpOnly` sehingga tidak dapat dibaca JavaScript. Semua mutasi mengirim `X-CSRF-Token`; setiap request mengirim `X-Request-Id`.
+- Error 401 saat login menampilkan pesan generik; error 429 menampilkan pesan rate limit dan waktu `Retry-After` bila tersedia. Error API lain menampilkan `code` dan `message` dari envelope `{error:{code,message,details,request_id}}`.
+- Jika ada respons 401 dari API setelah login, sesi lokal dibersihkan dan layar login muncul lagi.
+- Dialog akun menampilkan username dan role asli dari backend, serta tombol **Log out** (`POST /api/v1/auth/logout` dengan `X-CSRF-Token`) yang membersihkan `sessionStorage` dan kembali ke layar login.
+
+## Halaman live vs simulasi
+
+Halaman live (memakai API backend same-origin):
+
+- **Overview** — metrik live dari `/api/v1/metrics` (snapshot version, domain/policy/event/incident/audit), status kesiapan `/health/ready`, insiden terbaru dan domain terproteksi. Grafik trafik di halaman ini tetap contoh dan diberi label sample.
+- **Domains** — daftar domain (`GET /api/v1/domains`), tambah domain (`POST /api/v1/domains`, instruksi TXT `name`/`value`/`expires_at` ditampilkan sekali setelah pembuatan), verifikasi (`POST /api/v1/domains/{id}/verify`), ubah upstream (`PATCH /api/v1/domains/{id}`). Tidak ada aksi hapus karena backend belum menyediakannya.
+- **Policies** — daftar versi policy (`GET /api/v1/policies`), buat draft untuk domain terverifikasi dengan dokumen `{"mode":"observe"}` (`POST /api/v1/policies`), publish (`POST /api/v1/policies/{id}/publish`), rollback ke versi `superseded` (`POST /api/v1/policies/{id}/rollback`), menampilkan state, versi, dan `snapshot_version` dari respons.
+- **Security events** — `GET /api/v1/events` dengan paginasi cursor (`next_cursor`), filter lokal, dan modal detail read-only.
+- **Incidents** — `GET /api/v1/incidents` dengan paginasi cursor dan modal detail read-only.
+- **Audit logs** — `GET /api/v1/audit` dengan paginasi cursor, menampilkan actor, action, target, time, outcome, dan policy version; detail read-only.
+- **System health** — status `/health/ready` dan metrik `/api/v1/metrics`; bagian pratinjau skenario di bawahnya tetap simulasi dan diberi label.
+
+Halaman simulasi lokal (belum didukung backend, data dan aksi hanya di memori tab):
+
+- **Traffic** (grafik dan sampel request), **Rate limiting**, **Dungeon challenge**, **Decoy environments**, **Storage and retention**, **Security and keys**, **Settings**, **Documentation**, **Help**.
+
+Banner halaman simulasi dan footer menjelaskan pemisahan ini. Halaman live menampilkan badge **Live backend**; halaman simulasi menampilkan badge **Simulation**.
+
+## Dungeon challenge
+
+Halaman Dungeon challenge mempertahankan perilaku prototipe: pilih domain dan konfigurasi, setiap peta dibuat algoritmik dari seed 32-bit, difficulty Easy/Standard, varian Auto atau salah satu dari 8 varian (Braided tunnels, Room network, Cavern, Pillared hall, Concentric rings, Spiral keep, Broken lattice, Serpentine path). Klik area permainan lalu gunakan tombol panah atau kontrol layar; tujuan mencapai bendera. **New layout** membuat seed dan peta baru, **Restart position** mengulang peta sama dari posisi awal. Pada difficulty Standard sebagian seed memakai twist rune gate: bendera terkunci sampai rune diambil. Seed, varian, dan status twist/exit tampil sebagai teks; area feedback mengumumkan dinding, gate terkunci, rune diambil, dan penyelesaian. Tersedia juga fallback aksesibel. Halaman ini tetap simulasi dan tidak terhubung ke backend.
+
+## Mengembangkan dan verifikasi
+
+- `src/pages/index.astro` memuat kerangka semantik (layar boot, `#authGate` untuk login, `aside`, `#shell`, `header`, `main#main`, `dialog`, `#toast`) dan memuat aset lokal dari `/assets/`: `css/tailwind.css`, `css/style.css`, `js/icons.js`, `js/dungeon.js`, `js/app.js`.
+- `public/assets/js/app.js` berisi klien API, gate login, halaman live, halaman simulasi, dan integrasi dungeon. `public/assets/js/icons.js` berisi subset SVG Lucide. `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi (`LiesheesDungeon`: `variants`, `difficulties`, `create`, `begin`, `step`) dengan generator deterministik per varian.
+- `public/assets/css/style.css` mengatur visual, breakpoint, serta komponen login gate, badge live/simulasi, state loading/error/empty, dan tabel/form. `public/assets/css/tailwind.css` sudah dikompilasi.
+- `astro.config.mjs` memakai `output: "static"`, `prefetch: false`, dan `devToolbar: { enabled: false }`; script npm menonaktifkan telemetri Astro (`ASTRO_TELEMETRY_DISABLED=1`).
+- Pengujian modul dungeon ada di `tests/dungeon.test.cjs` dan memuat `../public/assets/js/dungeon.js`:
+
+```sh
+node --check public/assets/js/app.js
+node --test tests/dungeon.test.cjs
+npm run build
+```
+
+- `npm run preview` menyajikan `dist/` secara lokal. Font DM Sans dan ikon Lucide disertai lisensi di `public/assets/`. Ilustrasi kastel dibuat dengan SVG. Metode desain Unslop oleh Damir Sokolovsky (@heydamir), CC BY 4.0.
 
 Pengujian lokal menggunakan Chromium pada lebar 320, 390, 768, 1120 dan 1440 piksel. Belum ada audit kepatuhan WCAG formal.
