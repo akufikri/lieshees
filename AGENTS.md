@@ -4,23 +4,24 @@ Instructions for AI coding agents and end-user setup assistants working in this 
 
 ## First response and setup fast path
 
-When the user asks to install, run, or try Lieshees, prefer the launcher over
+When the user asks to install, run, or try Lieshees, prefer the Node CLI over
 manual commands. Work from the repository root.
 
 1. Check state first:
    ```bash
    pwd
    git status --short
-   ./lieshees.sh status
+   pnpm status
    ```
 2. Start or initialize with one command:
    ```bash
-   ./lieshees.sh start
+   pnpm start
    ```
    For release binaries:
    ```bash
-   LIESHEES_PROFILE=release ./lieshees.sh start
+   LIESHEES_PROFILE=release pnpm start
    ```
+   Direct equivalent: `node bin/lieshees.mjs start`.
 3. Verify readiness:
    ```bash
    curl -fsS http://127.0.0.1:8081/health/ready
@@ -33,24 +34,27 @@ manual commands. Work from the repository root.
    - Runtime directory: `$LIESHEES_HOME` or `~/.lieshees`
    - Admin login file: `<runtime>/admin-bootstrap.txt` (username, password,
      TOTP secret, recovery codes; mode `600`)
-   - Useful controls: `./lieshees.sh status`, `logs`, `stop`, `dev`, `guard`.
+   - Useful controls: `pnpm status`, `pnpm logs`, `pnpm stop`, `pnpm dev`, `pnpm guard`.
 
 Never commit runtime files, admin credentials, database files, master keys,
 logs, or `out/`. Never delete an existing runtime directory unless the user
 explicitly asks; it contains their admin account and data.
 
-### Launcher quick reference
+### Installer CLI quick reference
+
+The cross-platform Node CLI is `bin/lieshees.mjs` (Node >=18, no extra
+dependencies), exposed as `pnpm` scripts and package `bin` entry `lieshees`.
 
 | Command | Purpose |
 | --- | --- |
-| `./lieshees.sh start` | Build missing pieces, initialize runtime/admin if needed, serve dashboard/API on `:8081` |
-| `./lieshees.sh dev` | Backend + Next.js dev server on `:3000` (proxies to backend `:8081`) |
-| `./lieshees.sh guard` | Start Guard from `<runtime>/snapshot.json`; requires a published policy first |
-| `./lieshees.sh build` | Build Rust binaries and dashboard static export `out/` |
-| `./lieshees.sh status` | Show backend, dev and Guard state |
-| `./lieshees.sh logs [backend\|dev\|guard]` | Follow runtime logs |
-| `./lieshees.sh stop` | Stop processes tracked by the runtime PID files |
-| `./lieshees.sh start --rebuild` | Force rebuild before start; also works with `dev`, `guard`, `build` |
+| `pnpm start` (`node bin/lieshees.mjs start`) | Build missing pieces, initialize runtime/admin if needed, serve dashboard/API on `:8081` |
+| `pnpm dev` (`node bin/lieshees.mjs dev`) | Backend + Next.js dev server on `:3000`; `pnpm dev:web` runs Next dev only |
+| `pnpm guard` (`node bin/lieshees.mjs guard`) | Start Guard from `<runtime>/snapshot.json`; requires a published policy first |
+| `pnpm lieshees build` (`node bin/lieshees.mjs build`) | Build Rust binaries and dashboard static export `out/` |
+| `pnpm status` (`node bin/lieshees.mjs status`) | Show backend, dev and Guard state |
+| `pnpm logs [backend\|dev\|guard]` | Follow runtime logs |
+| `pnpm stop` (`node bin/lieshees.mjs stop`) | Stop processes tracked by the runtime PID files |
+| `node bin/lieshees.mjs start --rebuild` | Force rebuild before start; also works with `dev`, `guard`, `build` |
 
 Environment overrides: `LIESHEES_HOME` (default `~/.lieshees`),
 `LIESHEES_PORT` (`8081`), `LIESHEES_DEV_PORT` (`3000`), `LIESHEES_GUARD_PORT`
@@ -78,8 +82,9 @@ holds a Rust workspace and the Next.js control-plane dashboard.
   the repository root; static export (`output: "export"`, `trailingSlash: true`).
 - `examples/` — example backend/guard/snapshot configs. Do not put generated
   master keys/SQLite runtime data in tracked examples.
-- `lieshees.sh` — end-user launcher script. Keep it working when changing
-  setup instructions or paths.
+- `bin/lieshees.mjs` — cross-platform Node.js installer/launcher CLI. Keep it
+  working when changing setup instructions or paths; `pnpm start|dev|guard|status|stop|logs`
+  map to it, and `pnpm dev:web` runs Next dev only.
 - `docs/` — local-only design notes, ignored by git. Do not commit it.
 - `README.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.md` — user and
   release documentation.
@@ -171,8 +176,9 @@ pnpm exec tsc --noEmit
 pnpm run lint
 pnpm run build                  # writes out/
 
-# Launcher
-bash -n lieshees.sh
+# Installer CLI
+node --check bin/lieshees.mjs
+pnpm test:cli
 ```
 
 For end-to-end UI work, use an authenticated browser session against the
@@ -180,9 +186,9 @@ dashboard and check the changed page, console errors and network requests.
 For launcher changes, test with an isolated runtime and alternate port, e.g.:
 
 ```bash
-LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 ./lieshees.sh start
+LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 node bin/lieshees.mjs start
 curl -fsS http://127.0.0.1:18081/health/ready
-LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 ./lieshees.sh stop
+LIESHEES_HOME=/tmp/lieshees-test LIESHEES_PORT=18081 node bin/lieshees.mjs stop
 ```
 
 Only one Next dev server can run per project directory; stop an existing dev
@@ -198,11 +204,11 @@ before blaming CORS or the backend.
 - `ERR_BLOCKED_BY_CLIENT` on `/api/v1/metrics`: extension block; dashboard
   should use `/api/v1/summary` (both backend routes are valid).
 - Backend startup fails on `static_dir`: directory missing; run `pnpm build`
-  (or `./lieshees.sh build`) so root `out/` exists, and use an absolute path.
+  (or `pnpm lieshees build`) so root `out/` exists, and use an absolute path.
 - `Another next dev server is already running`: stop the existing Next dev
   process/service; Next refuses a second dev server in the same directory.
 - Guard fails to start: no valid non-empty snapshot at `snapshot_path`; add and
-  verify a domain in Dashboard, then publish a policy before `./lieshees.sh guard`.
+  verify a domain in Dashboard, then publish a policy before `pnpm guard`.
 - `create-admin` fails: password under 12 characters or admin already exists.
   Check runtime database/admin file; do not overwrite user data.
 

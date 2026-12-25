@@ -29,13 +29,15 @@ managing domains, upstreams, policies and operational visibility.
 From the repository root:
 
 ```bash
-./lieshees.sh start
+pnpm start
 ```
 
-On first run the script builds missing Rust binaries/dashboard files, creates
-the runtime directory `~/.lieshees` (override with `LIESHEES_HOME`), generates
-the master key and SQLite database, creates the first admin account, and serves
-the dashboard at:
+Equivalent direct invocation: `node bin/lieshees.mjs start`.
+
+On first run the CLI builds missing Rust binaries/dashboard files, creates the
+runtime directory `~/.lieshees` (override with `LIESHEES_HOME`), generates the
+master key and SQLite database, creates the first admin account, and serves the
+dashboard at:
 
 ```text
 http://127.0.0.1:8081
@@ -45,20 +47,21 @@ The admin password is printed once; the TOTP secret and recovery codes are
 saved to `~/.lieshees/admin-bootstrap.txt` with mode `600`. Keep that file
 private.
 
-## Launcher commands
+## Installer CLI commands
+
+The cross-platform Node CLI lives at `bin/lieshees.mjs` and is wired into `package.json` (`"bin": {"lieshees": ...}`). Use the pnpm scripts or invoke `node bin/lieshees.mjs <command>` directly.
 
 | Command | What it does |
 | --- | --- |
-| `./lieshees.sh start` | Build if needed, initialize runtime/admin, start backend + dashboard on `:8081` |
-| `./lieshees.sh dev` | Start backend plus Next.js dev server on `:3000` |
-| `./lieshees.sh guard` | Start Guard after a policy snapshot has been published |
-| `./lieshees.sh build` | Build Rust binaries and the dashboard static export (`out/`) |
-| `./lieshees.sh status` | Show backend, dev server and Guard status |
-| `./lieshees.sh logs [backend\|dev\|guard]` | Follow logs from the runtime directory |
-| `./lieshees.sh stop` | Stop processes started by the script |
+| `pnpm start` / `node bin/lieshees.mjs start` | Build if needed, initialize runtime/admin, start backend + dashboard on `:8081` |
+| `pnpm dev` / `node bin/lieshees.mjs dev` | Start backend plus Next.js dev server on `:3000` (`pnpm dev:web` runs web only) |
+| `pnpm guard` / `node bin/lieshees.mjs guard` | Start Guard after a policy snapshot has been published |
+| `pnpm lieshees build` / `node bin/lieshees.mjs build` | Build Rust binaries and dashboard static export (`out/`) |
+| `pnpm status` / `node bin/lieshees.mjs status` | Show backend, dev server and Guard status |
+| `pnpm logs [backend\|dev\|guard]` | Follow logs from the runtime directory |
+| `pnpm stop` / `node bin/lieshees.mjs stop` | Stop processes started by the CLI |
 
-Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding.
-The launcher defaults can be changed with environment variables:
+Use `--rebuild` with `start`, `dev`, `guard` or `build` to force rebuilding, for example `node bin/lieshees.mjs start --rebuild`. The CLI defaults can be changed with environment variables:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -75,9 +78,8 @@ The launcher defaults can be changed with environment variables:
 ## Requirements
 
 - Rust stable toolchain with `cargo` (<https://rustup.rs>)
-- Node.js and pnpm 11.0.3 (`corepack enable` or install pnpm directly)
-- `curl`
-- Bash (the launcher targets macOS and Linux shells)
+- Node.js >=18 and pnpm 11.0.3 (`corepack enable` or install pnpm directly)
+- macOS, Linux, or Windows (cross-platform Node CLI)
 
 The dashboard uses Next.js 16.5.3, shadcn/Base UI, Tailwind CSS 4, TanStack Table
 v8, react-hook-form and zod. The Rust workspace uses SQLite through bundled
@@ -93,8 +95,8 @@ version is **v0.1.0**; release notes and the change history are in
 This is a source release. Build local release binaries with:
 
 ```bash
-LIESHEES_PROFILE=release ./lieshees.sh build
-LIESHEES_PROFILE=release ./lieshees.sh start
+LIESHEES_PROFILE=release pnpm lieshees build
+LIESHEES_PROFILE=release pnpm start
 ```
 
 ## Manual setup
@@ -154,14 +156,16 @@ The Next.js dashboard lives at the repository root and exports static files to
 
 ```bash
 pnpm install
-pnpm dev    # http://localhost:3000; proxies /api and /health to 127.0.0.1:8081
-pnpm build  # static export into out/
+pnpm build     # static export into out/
+pnpm dev:web   # Next dev only on http://localhost:3000; proxies /api and /health to 127.0.0.1:8081
 ```
 
-After building, add `"static_dir": "out"` to your backend config (the directory
-must exist) to serve the dashboard from the same origin as the API on
-`http://127.0.0.1:8081`. Use `LIESHEES_PORT`/a custom backend port only with the
-static build; the Next dev proxy targets `127.0.0.1:8081`.
+Use `pnpm dev` (or `node bin/lieshees.mjs dev`) when you want the CLI to run the
+backend and Next dev server together. After building, add `"static_dir": "out"`
+to your backend config (the directory must exist) to serve the dashboard from
+the same origin as the API on `http://127.0.0.1:8081`. Use
+`LIESHEES_PORT`/a custom backend port only with the static build; the Next dev
+proxy targets `127.0.0.1:8081`.
 
 Dashboard layout: `src/app/(dashboard)/` route pages, `src/components/` shell
 and UI, `src/lib/` API client/schemas/types, `src/hooks/use-api.ts` data hooks,
@@ -232,7 +236,8 @@ vulnerability reporting.
 ```bash
 cargo test --workspace
 pnpm exec next typegen && pnpm exec tsc --noEmit && pnpm run lint && pnpm run build
-bash -n lieshees.sh
+node --check bin/lieshees.mjs
+pnpm test:cli
 ```
 
 Quick health checks:

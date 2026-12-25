@@ -17,6 +17,9 @@ All notable changes to Lieshees are documented here.
 - Added a Lieshees-specific `SECURITY.md` policy with supported versions,
   private reporting channel, scope, research expectations, and disclosure
   guidance.
+- Replaced `lieshees.sh` with the cross-platform Node.js CLI
+  `bin/lieshees.mjs` (package `bin` + `pnpm start|dev|guard|status|stop|logs`
+  scripts, no new dependencies) and added CLI smoke/E2E tests.
 
 ## [0.1.0] - 2026-12-26
 

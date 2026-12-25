@@ -8,7 +8,7 @@ available under the same license.
 
 | Material | License | Full text |
 | --- | --- | --- |
-| Software source code: `crates/`, `src/`, `lieshees.sh`, project configs/scripts, examples, and other executable/build material | `AGPL-3.0-or-later` | [`LICENSE`](LICENSE) |
+| Software source code: `crates/`, `src/`, `bin/lieshees.mjs`, project configs/scripts, examples, and other executable/build material | `AGPL-3.0-or-later` | [`LICENSE`](LICENSE) |
 | Project documentation and artwork not listed as third-party: `README.md`, `CHANGELOG.md`, `AGENTS.md`, `SECURITY.md`, `LICENSING.md`, `THIRD_PARTY_NOTICES.md`, and similar prose/assets | `CC-BY-SA-4.0` | [`LICENSES/CC-BY-SA-4.0.txt`](LICENSES/CC-BY-SA-4.0.txt) |
 | Bundled third-party assets and dependencies | Their respective licenses | [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and files under `src/app/fonts/` |
 
