@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="lieshees-allowed-ancestors" content="__LIESHEES_ALLOWED_ANCESTORS__">
+<title>Verification required</title>
+<style>
+:root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 20px; display: grid; place-items: center; min-height: 100vh; background: #f3f3ee; color: #18211d; }
+main { width: min(100%, 520px); background: #ffffff; border: 1px solid #c9d2cc; border-radius: 12px; padding: 20px; }
+h1 { margin: 0 0 8px; font-size: 1.35rem; }
+p { line-height: 1.5; }
+#status { min-height: 1.5em; }
+#visual { display: grid; gap: 2px; width: min(100%, 420px); margin: 16px auto; padding: 6px; background: #e5eee0; border: 2px solid #224632; border-radius: 8px; }
+#visual.text-mode { display: none; }
+.cell { aspect-ratio: 1; display: grid; place-items: center; font: 700 0.85rem/1 ui-monospace, monospace; color: #173624; background: #f4f8f0; }
+.cell.wall { background: #487251; color: #ffffff; border: 1px solid #294c37; }
+.cell.exit { outline: 2px solid #7a4300; }
+.cell.rune { outline: 2px dashed #5b2e91; }
+.cell.player { background: #c9ed8a; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 14px 0; }
+button, .continue { font: inherit; min-height: 44px; min-width: 52px; padding: 8px 14px; border-radius: 8px; border: 1px solid #2d5b42; background: #176947; color: #ffffff; cursor: pointer; text-decoration: none; display: inline-grid; place-items: center; }
+button:hover, .continue:hover { background: #0f5135; }
+button:disabled { opacity: 0.55; cursor: wait; }
+button:focus-visible, input:focus-visible, .continue:focus-visible { outline: 3px solid #86510b; outline-offset: 3px; }
+button.secondary { background: transparent; color: #176947; }
+.note { font-size: 0.9rem; color: #40524a; }
+.meta { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 0.95rem; }
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+@media (prefers-color-scheme: dark) { body { background: #101613; color: #eef4ef; } main { background: #18211d; border-color: #3c4b42; } .note { color: #b8c7be; } .meta { color: #dce8df; } #visual { background: #1d2b23; } .cell { background: #24352b; color: #eef4ef; } .cell.player { background: #3f6b4a; } .cell.wall { background: #426b50; } }
+</style>
+</head>
+<body>
+<main id="main">
+  <h1>Verify to continue</h1>
+  <p id="status" role="status" aria-live="polite">Starting verification…</p>
+  <section id="challenge" hidden aria-labelledby="challenge-heading">
+    <h2 id="challenge-heading" class="visually-hidden">Dungeon verification</h2>
+    <p id="objective" class="note"></p>
+    <div id="visual" role="presentation" aria-hidden="true"></div>
+    <p id="summary">Loading current position…</p>
+    <div class="meta">
+      <span>Moves left: <strong id="moves">—</strong></span>
+      <span>Attempts left: <strong id="attempts">—</strong></span>
+    </div>
+    <div class="controls" role="group" aria-label="Move directions">
+      <button type="button" data-direction="N" aria-label="Move north">N</button>
+      <button type="button" data-direction="W" aria-label="Move west">W</button>
+      <button type="button" data-direction="E" aria-label="Move east">E</button>
+      <button type="button" data-direction="S" aria-label="Move south">S</button>
+    </div>
+    <p class="note">
+      <label><input type="checkbox" id="text-mode"> Text-only mode (hides the visual map; controls and state are unchanged)</label>
+    </p>
+    <p class="note">Use the labelled direction buttons or arrow keys. There is no timing pressure and no minimum solve time.</p>
+    <div class="controls">
+      <button type="button" id="restart" class="secondary" hidden>Start a new challenge</button>
+      <a id="continue" class="continue" href="" hidden>Continue</a>
+    </div>
+    <p id="live" role="status" aria-live="polite" class="visually-hidden"></p>
+  </section>
+</main>
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const visual = $("visual");
+  const statusEl = $("status");
+  const summaryEl = $("summary");
+  const objectiveEl = $("objective");
+  const liveEl = $("live");
+  const movesEl = $("moves");
+  const attemptsEl = $("attempts");
+  const restartEl = $("restart");
+  const continueEl = $("continue");
+  const textMode = $("text-mode");
+  const allowedAncestors = (() => {
+    try {
+      const raw = document.querySelector('meta[name="lieshees-allowed-ancestors"]').content;
+      return raw.split(",").map((value) => value.trim()).filter((value) => value.length > 0);
+    } catch (_) { return []; }
+  })();
+  let session = null;
+  let seq = 0;
+  let busy = false;
+  let finished = false;
+
+  function announce(text) {
+    liveEl.textContent = "";
+    window.setTimeout(() => { liveEl.textContent = text; }, 20);
+  }
+
+  function setBusy(value) {
+    busy = value;
+    const disabled = value || finished;
+    document.querySelectorAll("button[data-direction]").forEach((button) => {
+      button.disabled = disabled;
+    });
+    restartEl.disabled = disabled;
+  }
+
+  async function parseResponse(response) {
+    let payload = null;
+    try { payload = await response.json(); } catch (_) { payload = null; }
+    if (!response.ok) {
+      const message = payload && payload.error && payload.error.message
+        ? payload.error.message
+        : "Request failed (" + response.status + ")";
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    return payload;
+  }
+
+  function render(observation, movesLeft, attemptsLeft) {
+    movesEl.textContent = String(movesLeft);
+    attemptsEl.textContent = String(attemptsLeft);
+    const pos = observation.position;
+    summaryEl.textContent = "Row " + (pos.y + 1) + ", column " + (pos.x + 1) + ". " +
+      (observation.exit_visible ? "Exit is visible. " : "Exit is not visible yet. ") +
+      (observation.rune_collected
+        ? "Rune collected."
+        : observation.gate_locked ? "A rune-gated exit must be unlocked." : "") +
+      (observation.rune_visible && !observation.rune_collected ? " Rune is visible." : "");
+    objectiveEl.textContent = observation.rune_collected || !observation.gate_locked
+      ? "Reach the exit."
+      : "Reach the rune first to unlock the exit, then reach the exit.";
+    visual.innerHTML = "";
+    visual.style.gridTemplateColumns = "repeat(" + observation.width + ", minmax(0, 1fr))";
+    const cells = new Map(observation.known.map((cell) => [cell.x + "," + cell.y, cell]));
+    for (let y = 0; y < observation.height; y += 1) {
+      for (let x = 0; x < observation.width; x += 1) {
+        const cell = document.createElement("span");
+        const known = cells.get(x + "," + y);
+        cell.className = "cell";
+        if (known) {
+          cell.classList.add(known.kind);
+          cell.textContent = known.kind === "wall" ? "#"
+            : known.kind === "exit" ? "E"
+            : known.kind === "rune" ? "R" : ".";
+        } else {
+          cell.textContent = "";
+        }
+        if (x === pos.x && y === pos.y) {
+          cell.classList.add("player");
+          cell.textContent = "P";
+        }
+        visual.appendChild(cell);
+      }
+    }
+    visual.classList.toggle("text-mode", textMode.checked);
+  }
+
+  function notifyParent() {
+    if (window.parent === window) return;
+    const targets = allowedAncestors.length ? allowedAncestors : [location.origin];
+    for (const target of targets) {
+      try { window.parent.postMessage({ type: "lieshees:challenge-complete" }, target); } catch (_) {}
+    }
+  }
+
+  function finish() {
+    finished = true;
+    statusEl.textContent = "Verification complete. You can continue.";
+    announce("Verification complete. You can continue.");
+    setBusy(true);
+    continueEl.href = location.pathname + location.search;
+    continueEl.hidden = false;
+    restartEl.hidden = true;
+    notifyParent();
+  }
+
+  function showFailure(error) {
+    const message = error && error.message ? error.message : "Verification is temporarily unavailable.";
+    statusEl.textContent = message;
+    announce(message);
+    restartEl.hidden = false;
+    restartEl.disabled = false;
+    session = null;
+  }
+
+  async function start() {
+    finished = false;
+    setBusy(true);
+    restartEl.hidden = true;
+    continueEl.hidden = true;
+    statusEl.textContent = "Starting verification…";
+    try {
+      const response = await fetch("/api/v1/challenge/sessions", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json", "accept": "application/json" },
+        body: JSON.stringify({ host: location.hostname, path: location.pathname })
+      });
+      const payload = await parseResponse(response);
+      session = payload.id;
+      seq = 0;
+      $("challenge").hidden = false;
+      render(payload.observation, payload.moves_left, payload.attempts_left);
+      statusEl.textContent = "Solve the dungeon to continue.";
+      setBusy(false);
+      announce("Challenge ready. " + summaryEl.textContent);
+    } catch (error) {
+      $("challenge").hidden = true;
+      showFailure(error);
+    }
+  }
+
+  async function move(direction) {
+    if (!session || busy) return;
+    setBusy(true);
+    const nextSeq = seq + 1;
+    try {
+      const response = await fetch("/api/v1/challenge/sessions/" + encodeURIComponent(session) + "/moves", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json", "accept": "application/json" },
+        body: JSON.stringify({ seq: nextSeq, direction: direction })
+      });
+      const payload = await parseResponse(response);
+      seq = nextSeq;
+      render(payload.observation, payload.moves_left, payload.attempts_left);
+      if (payload.outcome === "completed") {
+        finish();
+        return;
+      }
+      const outcomeText = payload.outcome === "blocked"
+        ? "Blocked by a wall. Position unchanged."
+        : payload.outcome === "gate_locked"
+          ? "Exit is locked until the rune is collected. Position unchanged."
+          : payload.outcome === "rune_collected"
+            ? "Rune collected. "
+            : "Moved. ";
+      statusEl.textContent = outcomeText + summaryEl.textContent;
+      announce(outcomeText + summaryEl.textContent);
+    } catch (error) {
+      if (error.status === 410) {
+        statusEl.textContent = "Challenge expired. Start a new challenge.";
+        restartEl.hidden = false;
+        session = null;
+        announce(statusEl.textContent);
+      } else if (error.status === 429) {
+        statusEl.textContent = "Too many attempts or moves. Wait for the limit or start over.";
+        restartEl.hidden = false;
+        announce(statusEl.textContent);
+      } else if (error.status === 409) {
+        statusEl.textContent = "Challenge state changed. Start a new challenge.";
+        restartEl.hidden = false;
+        session = null;
+        announce(statusEl.textContent);
+      } else {
+        showFailure(error);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  document.querySelectorAll("button[data-direction]").forEach((button) => {
+    button.addEventListener("click", () => move(button.dataset.direction));
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    const map = { ArrowUp: "N", ArrowDown: "S", ArrowLeft: "W", ArrowRight: "E" };
+    const direction = map[event.key];
+    if (!direction) return;
+    const tag = (event.target && event.target.tagName) || "";
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    event.preventDefault();
+    move(direction);
+  });
+  textMode.addEventListener("change", () => {
+    visual.classList.toggle("text-mode", textMode.checked);
+    if (textMode.checked) announce("Text-only mode. Use the labelled direction buttons.");
+  });
+  restartEl.addEventListener("click", start);
+  start();
+})();
+</script>
+</body>
+</html>

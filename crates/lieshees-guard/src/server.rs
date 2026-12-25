@@ -2,11 +2,14 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
-use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, EXPECT, HOST, UPGRADE};
+use http::header::{
+    ACCEPT, CACHE_CONTROL, CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, EXPECT, HOST, UPGRADE,
+    USER_AGENT,
+};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
 };
@@ -18,6 +21,9 @@ use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use lieshees_core::challenge::{
+    is_challenge_api_path, is_static_asset_path, verify_clearance, ChallengeTrigger,
+};
 use lieshees_core::{
     canonical_hostname, canonicalize_host_header, SnapshotError, ValidatedSnapshot,
 };
@@ -134,6 +140,53 @@ struct Counters {
     timeouts_total: AtomicU64,
     connection_limit_rejections_total: AtomicU64,
     tls_handshake_failures_total: AtomicU64,
+    challenges_served_total: AtomicU64,
+    challenge_api_requests_total: AtomicU64,
+    challenge_api_errors_total: AtomicU64,
+    clearance_accepted_total: AtomicU64,
+    clearance_rejected_total: AtomicU64,
+    clearance_replay_rejected_total: AtomicU64,
+}
+
+const REPLAY_CACHE_MAX: usize = 4096;
+
+#[derive(Debug, Default)]
+struct ReplayCacheInner {
+    entries: std::collections::HashMap<String, (String, i64)>,
+    order: std::collections::VecDeque<String>,
+}
+
+/// Bounded in-memory clearance nonce cache. A clearance cookie is intentionally
+/// reusable by the same HttpOnly binding until its short TTL expires; the cache
+/// pins each nonce to its first binding and rejects replay under another one.
+/// A Guard restart clears this cache; strict global one-shot redemption would
+/// require a shared store or explicit backend exchange for select routes.
+#[derive(Debug, Default)]
+struct ReplayCache {
+    inner: Mutex<ReplayCacheInner>,
+}
+
+impl ReplayCache {
+    fn accept(&self, nonce: &str, binding_hash: &str, exp: i64, now: i64) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((stored_binding, _stored_exp)) = inner.entries.get(nonce) {
+            return stored_binding == binding_hash;
+        }
+        if inner.entries.len() >= REPLAY_CACHE_MAX {
+            inner.entries.retain(|_, (_, expiry)| *expiry > now);
+            while inner.entries.len() >= REPLAY_CACHE_MAX {
+                let Some(oldest) = inner.order.pop_front() else {
+                    break;
+                };
+                inner.entries.remove(&oldest);
+            }
+        }
+        inner.order.push_back(nonce.to_owned());
+        inner
+            .entries
+            .insert(nonce.to_owned(), (binding_hash.to_owned(), exp));
+        true
+    }
 }
 
 struct GuardState {
@@ -143,6 +196,7 @@ struct GuardState {
     concurrency: Arc<Semaphore>,
     connections: Arc<Semaphore>,
     counters: Counters,
+    replay_cache: ReplayCache,
 }
 
 pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
@@ -173,6 +227,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         concurrency,
         connections,
         counters: Counters::default(),
+        replay_cache: ReplayCache::default(),
     });
 
     let current = state.snapshot.current();
@@ -400,9 +455,9 @@ async fn handle_connection(
                 return;
             }
         };
-        serve_http_proxy(tls_stream, state, sni, shutdown_rx).await;
+        serve_http_proxy(tls_stream, state, sni, peer, shutdown_rx).await;
     } else {
-        serve_http_proxy(stream, state, None, shutdown_rx).await;
+        serve_http_proxy(stream, state, None, peer, shutdown_rx).await;
     }
 }
 
@@ -421,6 +476,7 @@ async fn serve_http_proxy<I>(
     io: I,
     state: Arc<GuardState>,
     sni: Option<String>,
+    peer: SocketAddr,
     mut shutdown: watch::Receiver<bool>,
 ) where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -436,7 +492,7 @@ async fn serve_http_proxy<I>(
     let service = service_fn(move |req: Request<Incoming>| {
         let state = service_state.clone();
         let sni = service_sni.clone();
-        async move { Ok::<Response<ProxyBody>, Infallible>(handle_proxy(req, state, sni).await) }
+        async move { Ok::<Response<ProxyBody>, Infallible>(handle_proxy(req, state, sni, peer).await) }
     });
     let mut conn = pin!(builder.serve_connection(TokioIo::new(io), service));
     tokio::select! {
@@ -574,6 +630,7 @@ async fn handle_proxy(
     req: Request<Incoming>,
     state: Arc<GuardState>,
     sni: Option<String>,
+    peer: SocketAddr,
 ) -> Response<ProxyBody> {
     state
         .counters
@@ -656,6 +713,145 @@ async fn handle_proxy(
         }
     };
 
+    let path = req.uri().path().to_owned();
+    if is_challenge_api_path(&path) {
+        state
+            .counters
+            .challenge_api_requests_total
+            .fetch_add(1, Ordering::Relaxed);
+        let Some(backend_origin) = state.config.challenge_backend_url.clone() else {
+            state
+                .counters
+                .challenge_api_errors_total
+                .fetch_add(1, Ordering::Relaxed);
+            return challenge_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "challenge_unavailable",
+                "challenge backend is not configured",
+            );
+        };
+        let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
+        return match tokio::time::timeout(
+            timeout,
+            forward_challenge_api(req, &backend_origin, &state, &host, peer),
+        )
+        .await
+        {
+            Err(_) => {
+                state
+                    .counters
+                    .challenge_api_errors_total
+                    .fetch_add(1, Ordering::Relaxed);
+                challenge_error(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "challenge_unavailable",
+                    "challenge backend timed out",
+                )
+            }
+            Ok(Err(ProxyError::BodyTooLarge)) => {
+                state
+                    .counters
+                    .challenge_api_errors_total
+                    .fetch_add(1, Ordering::Relaxed);
+                error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large")
+            }
+            Ok(Err(ProxyError::BadRequest)) => {
+                error_response(StatusCode::BAD_REQUEST, "Bad request")
+            }
+            Ok(Err(ProxyError::Upstream(error))) => {
+                state
+                    .counters
+                    .challenge_api_errors_total
+                    .fetch_add(1, Ordering::Relaxed);
+                warn!(host = %host, error = %error, "challenge backend request failed");
+                challenge_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "challenge_unavailable",
+                    "challenge backend is unavailable",
+                )
+            }
+            Ok(Ok(response)) => response,
+        };
+    }
+
+    if let Some(rule) = snapshot.challenge_for(&host) {
+        if !is_static_asset_path(&path) {
+            let scope_matched = rule.matched_scope(&path).is_some();
+            let triggered = scope_matched
+                && match rule.trigger {
+                    ChallengeTrigger::Always => true,
+                    ChallengeTrigger::Managed => match rule.risk_threshold {
+                        Some(threshold) => request_risk(&req) >= threshold,
+                        None => true,
+                    },
+                };
+            if triggered {
+                let secure = state.config.tls.is_some();
+                let clearance_token = request_cookie(req.headers(), clearance_cookie_name(secure));
+                let binding = request_cookie(req.headers(), challenge_cookie_name(secure));
+                let mut cleared = false;
+                let now = OffsetDateTime::now_utc().unix_timestamp();
+                match (clearance_token, binding) {
+                    (Some(token), Some(binding)) => {
+                        match verify_clearance(
+                            &token,
+                            snapshot.clearance_keys(),
+                            &host,
+                            &path,
+                            Some(&binding),
+                            now,
+                        ) {
+                            Ok(claims) => {
+                                if state.replay_cache.accept(
+                                    &claims.nonce,
+                                    &claims.binding_hash,
+                                    claims.exp,
+                                    now,
+                                ) {
+                                    state
+                                        .counters
+                                        .clearance_accepted_total
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    cleared = true;
+                                } else {
+                                    state
+                                        .counters
+                                        .clearance_replay_rejected_total
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    state
+                                        .counters
+                                        .clearance_rejected_total
+                                        .fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            Err(_) => {
+                                state
+                                    .counters
+                                    .clearance_rejected_total
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                    (Some(_), None) | (None, Some(_)) | (None, None) => {
+                        if req.headers().get_all(COOKIE).iter().next().is_some() {
+                            state
+                                .counters
+                                .clearance_rejected_total
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+                if !cleared {
+                    state
+                        .counters
+                        .challenges_served_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    return challenge_page_response(&state, StatusCode::FORBIDDEN);
+                }
+            }
+        }
+    }
+
     let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
     match tokio::time::timeout(timeout, forward_request(req, &upstream, &state)).await {
         Err(_) => {
@@ -683,6 +879,227 @@ async fn handle_proxy(
         }
         Ok(Ok(response)) => response,
     }
+}
+
+fn request_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    for header in headers.get_all(COOKIE) {
+        let Ok(raw) = header.to_str() else {
+            continue;
+        };
+        for part in raw.split(';') {
+            if let Some((key, value)) = part.trim().split_once('=') {
+                if key.trim() == name && !value.trim().is_empty() {
+                    return Some(value.trim().to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn challenge_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-lieshees_challenge"
+    } else {
+        "lieshees_challenge"
+    }
+}
+
+fn clearance_cookie_name(secure: bool) -> &'static str {
+    if secure {
+        "__Host-lieshees_clearance"
+    } else {
+        "lieshees_clearance"
+    }
+}
+
+fn request_risk(req: &Request<Incoming>) -> f64 {
+    let mut risk: f64 = 0.0;
+    if !matches!(
+        req.method(),
+        &Method::GET | &Method::HEAD | &Method::OPTIONS
+    ) {
+        risk += 0.4;
+    }
+    if !req.headers().contains_key(ACCEPT) {
+        risk += 0.3;
+    }
+    if !req.headers().contains_key(USER_AGENT) {
+        risk += 0.3;
+    }
+    risk.min(1.0)
+}
+
+fn challenge_error(
+    status: StatusCode,
+    code: &'static str,
+    message: &'static str,
+) -> Response<ProxyBody> {
+    let mut response = json_response(
+        status,
+        json!({
+            "error": {
+                "code": code,
+                "message": message,
+                "details": null,
+                "request_id": ""
+            }
+        }),
+    );
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn challenge_page_response(state: &GuardState, status: StatusCode) -> Response<ProxyBody> {
+    let ancestors = state.config.challenge_frame_ancestors.join(",");
+    let html =
+        include_str!("challenge_page.html").replace("__LIESHEES_ALLOWED_ANCESTORS__", &ancestors);
+    let frame_ancestors = if state.config.challenge_frame_ancestors.is_empty() {
+        "frame-ancestors 'self'".to_owned()
+    } else {
+        format!(
+            "frame-ancestors 'self' {}",
+            state.config.challenge_frame_ancestors.join(" ")
+        )
+    };
+    let csp = format!(
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; {frame_ancestors}"
+    );
+    let bytes = Bytes::from(html);
+    let len = bytes.len();
+    let mut response = Response::new(full_body(bytes));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "content-security-policy",
+        HeaderValue::from_str(&csp).expect("valid CSP header"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "permissions-policy",
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+    );
+    if state.config.tls.is_some() {
+        headers.insert(
+            "strict-transport-security",
+            HeaderValue::from_static("max-age=15552000"),
+        );
+    }
+    headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&len.to_string()).expect("valid content length"),
+    );
+    response
+}
+
+fn strip_internal_cookies(raw: &str) -> String {
+    raw.split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter(|part| {
+            let name = part
+                .split_once('=')
+                .map(|(name, _)| name.trim())
+                .unwrap_or("");
+            !matches!(
+                name,
+                "lieshees_challenge"
+                    | "__Host-lieshees_challenge"
+                    | "lieshees_clearance"
+                    | "__Host-lieshees_clearance"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+async fn forward_challenge_api(
+    req: Request<Incoming>,
+    backend_origin: &str,
+    state: &GuardState,
+    host: &str,
+    peer: SocketAddr,
+) -> Result<Response<ProxyBody>, ProxyError> {
+    let (parts, body) = req.into_parts();
+    let body_bytes = match read_body_limited(body, state.config.max_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(ReadBodyError::TooLarge) => return Err(ProxyError::BodyTooLarge),
+        Err(ReadBodyError::Read) => return Err(ProxyError::BadRequest),
+    };
+    let path_and_query = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str())
+        .unwrap_or("/");
+    if !path_and_query.starts_with('/') {
+        return Err(ProxyError::BadRequest);
+    }
+    let uri = format!("{backend_origin}{path_and_query}")
+        .parse::<Uri>()
+        .map_err(|e| ProxyError::Upstream(format!("invalid challenge backend URI: {e}")))?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| ProxyError::Upstream("missing challenge backend authority".into()))?
+        .as_str()
+        .to_owned();
+    let mut out_headers = HeaderMap::new();
+    let conn_tokens = connection_tokens(&parts.headers);
+    for (name, value) in parts.headers.iter() {
+        if is_request_stripped(name) || is_hop_by_hop(name, &conn_tokens) {
+            continue;
+        }
+        out_headers.append(name.clone(), value.clone());
+    }
+    out_headers.insert(
+        HOST,
+        HeaderValue::from_str(&authority)
+            .map_err(|e| ProxyError::Upstream(format!("invalid challenge Host header: {e}")))?,
+    );
+    out_headers.insert(
+        HeaderName::from_static("x-lieshees-challenge-host"),
+        HeaderValue::from_str(host)
+            .map_err(|e| ProxyError::Upstream(format!("invalid challenge host header: {e}")))?,
+    );
+    out_headers.insert(
+        HeaderName::from_static("x-lieshees-client-ip"),
+        HeaderValue::from_str(&peer.ip().to_string())
+            .map_err(|e| ProxyError::Upstream(format!("invalid client IP header: {e}")))?,
+    );
+    let mut out_req = Request::new(Full::new(body_bytes));
+    *out_req.method_mut() = parts.method;
+    *out_req.uri_mut() = uri;
+    *out_req.version_mut() = Version::HTTP_11;
+    *out_req.headers_mut() = out_headers;
+    let upstream_resp = state
+        .client
+        .request(out_req)
+        .await
+        .map_err(|e| ProxyError::Upstream(e.to_string()))?;
+    let (rparts, rbody) = upstream_resp.into_parts();
+    let rconn = connection_tokens(&rparts.headers);
+    let mut resp_headers = HeaderMap::new();
+    for (name, value) in rparts.headers.iter() {
+        if is_hop_by_hop(name, &rconn) {
+            continue;
+        }
+        resp_headers.append(name.clone(), value.clone());
+    }
+    let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
+    *response.status_mut() = rparts.status;
+    *response.version_mut() = Version::HTTP_11;
+    *response.headers_mut() = resp_headers;
+    Ok(response)
 }
 
 enum ProxyError {
@@ -728,6 +1145,17 @@ async fn forward_request(
     let conn_tokens = connection_tokens(&parts.headers);
     for (name, value) in parts.headers.iter() {
         if is_request_stripped(name) || is_hop_by_hop(name, &conn_tokens) {
+            continue;
+        }
+        if name == COOKIE {
+            if let Ok(text) = value.to_str() {
+                let filtered = strip_internal_cookies(text);
+                if !filtered.is_empty() {
+                    if let Ok(value) = HeaderValue::from_str(&filtered) {
+                        out_headers.append(COOKIE, value);
+                    }
+                }
+            }
             continue;
         }
         out_headers.append(name.clone(), value.clone());
@@ -822,6 +1250,7 @@ fn is_request_stripped(name: &HeaderName) -> bool {
     name == HOST
         || name == CONTENT_LENGTH
         || name == EXPECT
+        || name.as_str().starts_with("x-lieshees-")
         || matches!(
             name.as_str(),
             "forwarded"
@@ -902,7 +1331,13 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
          lieshees_upstream_errors_total {}\n\
          lieshees_timeouts_total {}\n\
          lieshees_connection_limit_rejections_total {}\n\
-         lieshees_tls_handshake_failures_total {}\n",
+         lieshees_tls_handshake_failures_total {}\n\
+         lieshees_challenges_served_total {}\n\
+         lieshees_challenge_api_requests_total {}\n\
+         lieshees_challenge_api_errors_total {}\n\
+         lieshees_clearance_accepted_total {}\n\
+         lieshees_clearance_rejected_total {}\n\
+         lieshees_clearance_replay_rejected_total {}\n",
         snapshot.version(),
         expired,
         snapshot.domain_count(),
@@ -916,6 +1351,12 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
         c.timeouts_total.load(Ordering::Relaxed),
         c.connection_limit_rejections_total.load(Ordering::Relaxed),
         c.tls_handshake_failures_total.load(Ordering::Relaxed),
+        c.challenges_served_total.load(Ordering::Relaxed),
+        c.challenge_api_requests_total.load(Ordering::Relaxed),
+        c.challenge_api_errors_total.load(Ordering::Relaxed),
+        c.clearance_accepted_total.load(Ordering::Relaxed),
+        c.clearance_rejected_total.load(Ordering::Relaxed),
+        c.clearance_replay_rejected_total.load(Ordering::Relaxed),
     );
     let mut response = Response::new(full_body(Bytes::from(body)));
     *response.status_mut() = StatusCode::OK;
@@ -961,4 +1402,32 @@ fn full_body(bytes: Bytes) -> ProxyBody {
     Full::new(bytes)
         .map_err(|never: Infallible| -> std::io::Error { match never {} })
         .boxed_unsync()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_cache_pins_nonce_to_binding_and_stays_bounded() {
+        let cache = ReplayCache::default();
+        assert!(cache.accept("nonce-a", "binding-a", 200, 100));
+        assert!(cache.accept("nonce-a", "binding-a", 200, 101));
+        assert!(!cache.accept("nonce-a", "binding-b", 200, 102));
+        for index in 0..(REPLAY_CACHE_MAX + 32) {
+            let nonce = format!("nonce-{index}");
+            assert!(cache.accept(&nonce, "binding", 10_000, 100));
+        }
+        let inner = cache.inner.lock().unwrap();
+        assert!(inner.entries.len() <= REPLAY_CACHE_MAX);
+        assert!(inner.order.len() <= REPLAY_CACHE_MAX);
+    }
+
+    #[test]
+    fn strips_only_internal_cookies() {
+        let stripped = strip_internal_cookies(
+            "session=keep; lieshees_challenge=secret; __Host-lieshees_clearance=tok; other=1",
+        );
+        assert_eq!(stripped, "session=keep; other=1");
+    }
 }

@@ -1,6 +1,9 @@
+pub mod challenge;
+
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use ed25519_dalek::VerifyingKey;
 use serde::Deserialize;
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -13,6 +16,16 @@ struct PolicySnapshotDoc {
     #[serde(with = "time::serde::rfc3339")]
     expires_at: OffsetDateTime,
     domains: Vec<DomainDoc>,
+    #[serde(default)]
+    clearance_keys: Vec<ClearanceKeyDoc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClearanceKeyDoc {
+    kid: String,
+    algorithm: String,
+    public_key: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -20,6 +33,8 @@ struct PolicySnapshotDoc {
 struct DomainDoc {
     hostname: String,
     upstream: String,
+    #[serde(default)]
+    challenge: Option<challenge::ChallengeRule>,
 }
 
 /// Validated, immutable Guard policy snapshot.
@@ -28,6 +43,8 @@ pub struct ValidatedSnapshot {
     version: u64,
     expires_at: OffsetDateTime,
     routes: HashMap<String, String>,
+    challenges: HashMap<String, challenge::ChallengeRule>,
+    clearance_keys: HashMap<String, VerifyingKey>,
 }
 
 impl ValidatedSnapshot {
@@ -41,6 +58,7 @@ impl ValidatedSnapshot {
         }
 
         let mut routes = HashMap::with_capacity(doc.domains.len());
+        let mut challenges = HashMap::new();
         for domain in doc.domains {
             let host =
                 canonical_hostname(&domain.hostname).map_err(|source| SnapshotError::Hostname {
@@ -54,15 +72,57 @@ impl ValidatedSnapshot {
                 });
             }
             let origin = validate_upstream(&domain.upstream)?;
+            if let Some(rule) = domain.challenge {
+                rule.validate().map_err(SnapshotError::Challenge)?;
+                challenges.insert(host.clone(), rule);
+            }
             if routes.insert(host.clone(), origin).is_some() {
                 return Err(SnapshotError::DuplicateHost(host));
             }
+        }
+        let mut clearance_keys = HashMap::new();
+        for key in doc.clearance_keys {
+            if key.kid.is_empty() || key.kid.len() > 64 {
+                return Err(SnapshotError::Challenge(
+                    "clearance key id must be 1..=64 characters".into(),
+                ));
+            }
+            if key.algorithm != "Ed25519" {
+                return Err(SnapshotError::Challenge(format!(
+                    "unsupported clearance algorithm '{}'",
+                    key.algorithm
+                )));
+            }
+            let verifying_key = challenge::parse_clearance_public_key(&key.public_key)
+                .map_err(|_| SnapshotError::Challenge("invalid clearance public key".into()))?;
+            if clearance_keys
+                .insert(key.kid.clone(), verifying_key)
+                .is_some()
+            {
+                return Err(SnapshotError::Challenge(format!(
+                    "duplicate clearance key id '{}'",
+                    key.kid
+                )));
+            }
+        }
+        if !challenges.is_empty() && clearance_keys.is_empty() {
+            return Err(SnapshotError::Challenge(
+                "challenge policies require at least one clearance key".into(),
+            ));
+        }
+        if !challenges.is_empty() && !clearance_keys.contains_key(challenge::CLEARANCE_KEY_ID) {
+            return Err(SnapshotError::Challenge(format!(
+                "challenge policies require key id '{}'",
+                challenge::CLEARANCE_KEY_ID
+            )));
         }
 
         Ok(Self {
             version: doc.version,
             expires_at: doc.expires_at,
             routes,
+            challenges,
+            clearance_keys,
         })
     }
 
@@ -80,6 +140,14 @@ impl ValidatedSnapshot {
 
     pub fn upstream_for(&self, canonical_host: &str) -> Option<&str> {
         self.routes.get(canonical_host).map(String::as_str)
+    }
+
+    pub fn challenge_for(&self, canonical_host: &str) -> Option<&challenge::ChallengeRule> {
+        self.challenges.get(canonical_host)
+    }
+
+    pub fn clearance_keys(&self) -> &HashMap<String, VerifyingKey> {
+        &self.clearance_keys
     }
 
     pub fn contains_host(&self, canonical_host: &str) -> bool {
@@ -107,6 +175,8 @@ pub enum SnapshotError {
     DuplicateHost(String),
     #[error("invalid upstream for snapshot: {0}")]
     Upstream(String),
+    #[error("invalid challenge configuration: {0}")]
+    Challenge(String),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -328,6 +398,28 @@ mod tests {
             r#"{"hostname":"a.test","upstream":"http://127.0.0.1:9001"}"#,
         );
         assert!(ValidatedSnapshot::parse(&zero_version).is_err());
+    }
+
+    #[test]
+    fn validates_challenge_rules_and_clearance_keys() {
+        let seed = challenge::derive_clearance_seed(&[7u8; 32]);
+        let public_key = challenge::clearance_public_key_b64(&seed);
+        let json = format!(
+            r#"{{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{{"hostname":"a.test","upstream":"http://127.0.0.1:9001","challenge":{{"trigger":"managed","paths":["/protected/*"],"risk_threshold":0.5}}}}],"clearance_keys":[{{"kid":"clearance-v1","algorithm":"Ed25519","public_key":"{public_key}"}}]}}"#
+        );
+        let snap = ValidatedSnapshot::parse(&json).unwrap();
+        let rule = snap.challenge_for("a.test").unwrap();
+        assert_eq!(rule.paths, vec!["/protected/*"]);
+        assert!(snap.clearance_keys().contains_key("clearance-v1"));
+
+        let missing_keys = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","challenge":{"trigger":"always","paths":["/*"]}}]}"#;
+        assert!(ValidatedSnapshot::parse(missing_keys).is_err());
+
+        let bad_key = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","challenge":{"trigger":"always","paths":["/*"]}}],"clearance_keys":[{"kid":"clearance-v1","algorithm":"Ed25519","public_key":"not-a-key"}]}"#;
+        assert!(ValidatedSnapshot::parse(bad_key).is_err());
+
+        let bad_scope = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","challenge":{"trigger":"always","paths":["relative"]}}],"clearance_keys":[]}"#;
+        assert!(ValidatedSnapshot::parse(bad_scope).is_err());
     }
 
     #[test]

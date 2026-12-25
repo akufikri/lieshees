@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 const V1_SCHEMA: &str = r#"
 CREATE TABLE users (
@@ -158,6 +158,17 @@ CREATE TABLE decoy_sessions (
 INSERT INTO system_state(key, value) VALUES ('snapshot_version', '0');
 "#;
 
+const V2_MIGRATION: &str = r#"
+ALTER TABLE challenge_sessions ADD COLUMN moves_used INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE challenge_sessions ADD COLUMN moves_limit INTEGER NOT NULL DEFAULT 60;
+ALTER TABLE challenge_sessions ADD COLUMN invalid_attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE challenge_sessions ADD COLUMN invalid_limit INTEGER NOT NULL DEFAULT 5;
+ALTER TABLE challenge_sessions ADD COLUMN last_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE challenge_sessions ADD COLUMN clearance_issued_at TEXT;
+ALTER TABLE challenge_sessions ADD COLUMN clearance_expires_at TEXT;
+ALTER TABLE challenge_sessions ADD COLUMN clearance_nonce TEXT;
+"#;
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -222,6 +233,13 @@ fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
     if current == 0 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(V1_SCHEMA)?;
+        tx.pragma_update(None, "user_version", 1)?;
+        tx.commit()?;
+    }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 1 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V2_MIGRATION)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
     }
@@ -294,4 +312,55 @@ pub fn increment_snapshot_version(conn: &Connection) -> rusqlite::Result<u64> {
     let next = snapshot_version(conn)?.saturating_add(1);
     set_state(conn, "snapshot_version", &next.to_string())?;
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_v1_challenge_sessions_to_v2_with_bounded_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(V1_SCHEMA).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        db.run_sync(|conn| {
+            let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            let columns: Vec<String> = conn
+                .prepare("PRAGMA table_info(challenge_sessions)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for expected in [
+                "moves_used",
+                "moves_limit",
+                "invalid_attempts",
+                "invalid_limit",
+                "last_seq",
+                "clearance_issued_at",
+                "clearance_expires_at",
+                "clearance_nonce",
+            ] {
+                assert!(columns.iter().any(|name| name == expected), "missing {expected}");
+            }
+            conn.execute(
+                "INSERT INTO challenge_sessions
+                 (id_hash, binding_hash, state, expires_at)
+                 VALUES ('h', 'b', '{}', '2099-01-01T00:00:00Z')",
+                [],
+            )?;
+            let (moves_limit, invalid_limit, last_seq): (i64, i64, i64) = conn.query_row(
+                "SELECT moves_limit, invalid_limit, last_seq FROM challenge_sessions WHERE id_hash = 'h'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!((moves_limit, invalid_limit, last_seq), (60, 5, 0));
+            Ok(())
+        })
+        .unwrap();
+    }
 }

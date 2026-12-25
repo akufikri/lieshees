@@ -48,6 +48,7 @@ pub(crate) struct AppState {
     pub master_key: Arc<crate::crypto::MasterKey>,
     pub resolver: Arc<dyn TxtResolver>,
     pub limiter: Arc<LoginRateLimiter>,
+    pub challenge_limits: Arc<crate::challenge::ChallengeLimiters>,
     pub snapshot_state: Arc<SnapshotState>,
 }
 
@@ -300,6 +301,19 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/policies/{id}", get(get_policy))
         .route("/policies/{id}/publish", post(publish_policy))
         .route("/policies/{id}/rollback", post(rollback_policy))
+        .route("/challenge/sessions", post(crate::challenge::issue_session))
+        .route(
+            "/challenge/sessions/{id}",
+            get(crate::challenge::get_session),
+        )
+        .route(
+            "/challenge/sessions/{id}/moves",
+            post(crate::challenge::move_session),
+        )
+        .route(
+            "/challenge/metrics",
+            get(crate::challenge::challenge_metrics),
+        )
         .route("/events", get(list_events))
         .route("/incidents", get(list_incidents))
         .route("/metrics", get(get_metrics))
@@ -1210,9 +1224,14 @@ async fn patch_domain_inner(
         .await?;
 
     if status == "active" {
-        snapshot::write_current(&state.db, &state.config, &state.snapshot_state)
-            .await
-            .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
+        snapshot::write_current(
+            &state.db,
+            &state.config,
+            &state.snapshot_state,
+            &state.master_key,
+        )
+        .await
+        .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
     }
 
     let id_reload = id;
@@ -1499,28 +1518,7 @@ fn fetch_policy_row(conn: &Connection, id: &str) -> rusqlite::Result<Option<Poli
 }
 
 fn validate_policy_document(document: &Value) -> Result<Value, BackendError> {
-    let object = document
-        .as_object()
-        .ok_or_else(|| BackendError::Validation("policy document must be a JSON object".into()))?;
-    for key in object.keys() {
-        if key != "mode" {
-            return Err(BackendError::Validation(format!(
-                "unsupported policy field '{key}'"
-            )));
-        }
-    }
-    match object.get("mode") {
-        Some(Value::String(mode)) if mode == "observe" => Ok(json!({"mode": "observe"})),
-        Some(Value::String(mode)) => Err(BackendError::Validation(format!(
-            "unsupported policy mode '{mode}'"
-        ))),
-        Some(_) => Err(BackendError::Validation(
-            "policy mode must be a string".into(),
-        )),
-        None => Err(BackendError::Validation(
-            "policy document requires 'mode'".into(),
-        )),
-    }
+    crate::policy::validate_policy_document(document)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1806,9 +1804,14 @@ async fn publish_policy_inner(
         })
         .await?;
 
-    let written = snapshot::write_current(&state.db, &state.config, &state.snapshot_state)
-        .await
-        .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
+    let written = snapshot::write_current(
+        &state.db,
+        &state.config,
+        &state.snapshot_state,
+        &state.master_key,
+    )
+    .await
+    .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
     let (snapshot_expires_at, response_version) = match written {
         Some(WrittenSnapshot {
             version,
@@ -1940,9 +1943,14 @@ async fn rollback_policy_inner(
         })
         .await?;
 
-    let written = snapshot::write_current(&state.db, &state.config, &state.snapshot_state)
-        .await
-        .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
+    let written = snapshot::write_current(
+        &state.db,
+        &state.config,
+        &state.snapshot_state,
+        &state.master_key,
+    )
+    .await
+    .map_err(|e| BackendError::SnapshotWrite(e.to_string()))?;
     let (snapshot_expires_at, response_version) = match written {
         Some(WrittenSnapshot {
             version,

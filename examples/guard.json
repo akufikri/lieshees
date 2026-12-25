@@ -10,5 +10,7 @@
   "header_read_timeout_ms": 10000,
   "upstream_timeout_ms": 15000,
   "snapshot_poll_ms": 1000,
-  "shutdown_grace_ms": 10000
+  "shutdown_grace_ms": 10000,
+  "challenge_backend_url": "http://127.0.0.1:8081",
+  "challenge_frame_ancestors": []
 }

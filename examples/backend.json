@@ -12,5 +12,13 @@
   "argon2_parallelism": 1,
   "login_max_failures": 5,
   "login_window_secs": 900,
-  "secure_cookies": false
+  "secure_cookies": false,
+  "challenge_ttl_secs": 300,
+  "clearance_ttl_secs": 90,
+  "challenge_max_moves": 60,
+  "challenge_max_invalid_attempts": 5,
+  "challenge_issue_per_session": 10,
+  "challenge_issue_per_ip": 30,
+  "challenge_issue_window_secs": 60,
+  "challenge_cleanup_interval_secs": 60
 }

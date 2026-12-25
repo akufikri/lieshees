@@ -83,6 +83,14 @@ pub fn base_config(dir: &Path) -> BackendConfig {
         login_window_secs: 900,
         secure_cookies: true,
         static_dir: None,
+        challenge_ttl_secs: 300,
+        clearance_ttl_secs: 90,
+        challenge_max_moves: 60,
+        challenge_max_invalid_attempts: 5,
+        challenge_issue_per_session: 10,
+        challenge_issue_per_ip: 30,
+        challenge_issue_window_secs: 60,
+        challenge_cleanup_interval_secs: 60,
     };
     write_master_key(&config.master_key_path);
     config

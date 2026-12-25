@@ -30,6 +30,10 @@ pub struct GuardConfig {
     pub snapshot_poll_ms: u64,
     #[serde(default = "default_shutdown_grace_ms")]
     pub shutdown_grace_ms: u64,
+    #[serde(default)]
+    pub challenge_backend_url: Option<String>,
+    #[serde(default)]
+    pub challenge_frame_ancestors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,6 +137,30 @@ impl GuardConfig {
                 "snapshot_poll_ms must be >= 10".into(),
             ));
         }
+        if let Some(origin) = &self.challenge_backend_url {
+            let normalized = lieshees_core::validate_upstream(origin)
+                .map_err(|e| ConfigError::Invalid(format!("invalid challenge_backend_url: {e}")))?;
+            if &normalized != origin {
+                return Err(ConfigError::Invalid(
+                    "challenge_backend_url must be a clean http(s) origin".into(),
+                ));
+            }
+        }
+        if self.challenge_frame_ancestors.len() > 16 {
+            return Err(ConfigError::Invalid(
+                "challenge_frame_ancestors must contain at most 16 origins".into(),
+            ));
+        }
+        for ancestor in &self.challenge_frame_ancestors {
+            let normalized = lieshees_core::validate_upstream(ancestor).map_err(|e| {
+                ConfigError::Invalid(format!("invalid challenge_frame_ancestors entry: {e}"))
+            })?;
+            if &normalized != ancestor {
+                return Err(ConfigError::Invalid(
+                    "challenge_frame_ancestors entries must be clean origins".into(),
+                ));
+            }
+        }
         if let Some(tls) = &self.tls {
             if tls.cert_path.as_os_str().is_empty() || tls.key_path.as_os_str().is_empty() {
                 return Err(ConfigError::Invalid(
@@ -163,6 +191,8 @@ mod tests {
             upstream_timeout_ms: default_upstream_timeout_ms(),
             snapshot_poll_ms: default_snapshot_poll_ms(),
             shutdown_grace_ms: default_shutdown_grace_ms(),
+            challenge_backend_url: None,
+            challenge_frame_ancestors: Vec::new(),
         }
     }
 
@@ -195,6 +225,20 @@ mod tests {
 
         let mut c = valid_config();
         c.snapshot_poll_ms = 1;
+        assert!(c.validate().is_err());
+
+        let mut c = valid_config();
+        c.challenge_backend_url = Some("ftp://127.0.0.1:8081".into());
+        assert!(c.validate().is_err());
+
+        let mut c = valid_config();
+        c.challenge_backend_url = Some("http://127.0.0.1:8081/path".into());
+        assert!(c.validate().is_err());
+
+        let mut c = valid_config();
+        c.challenge_frame_ancestors = vec!["https://example.test".into()];
+        c.validate().unwrap();
+        c.challenge_frame_ancestors = vec!["javascript:alert(1)".into()];
         assert!(c.validate().is_err());
     }
 }

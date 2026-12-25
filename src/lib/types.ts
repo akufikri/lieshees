@@ -264,3 +264,21 @@ export interface HealthReady {
   last_snapshot_at: string | null;
   snapshot_error: string | null;
 }
+
+export interface ChallengeMetrics {
+  active_sessions: number;
+  expired_pending_purge: number;
+  completed_24h: number;
+  total_sessions: number;
+  server_authority: boolean;
+  challenge_ttl_secs: number;
+  clearance_ttl_secs: number;
+  max_moves: number;
+  max_invalid_attempts: number;
+  issue_limit_per_session: number;
+  issue_limit_per_ip: number;
+  issue_window_secs: number;
+  cleanup_interval_secs: number;
+  clearance_key_id: string;
+  clearance_ttl_default_secs: number;
+}

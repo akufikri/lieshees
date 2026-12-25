@@ -219,6 +219,14 @@ function configObject() {
     login_window_secs: 900,
     secure_cookies: false,
     static_dir: OUTFILE,
+    challenge_ttl_secs: 300,
+    clearance_ttl_secs: 90,
+    challenge_max_moves: 60,
+    challenge_max_invalid_attempts: 5,
+    challenge_issue_per_session: 10,
+    challenge_issue_per_ip: 30,
+    challenge_issue_window_secs: 60,
+    challenge_cleanup_interval_secs: 60,
   };
 }
 
@@ -236,6 +244,8 @@ function guardConfigObject() {
     upstream_timeout_ms: 15000,
     snapshot_poll_ms: 1000,
     shutdown_grace_ms: 10000,
+    challenge_backend_url: `http://127.0.0.1:${BACKEND_PORT}`,
+    challenge_frame_ancestors: [],
   };
 }
 

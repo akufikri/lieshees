@@ -39,7 +39,7 @@ export default function HelpPage() {
                     <Kbd>←</Kbd> <Kbd>→</Kbd>
                   </span>
                 ),
-                value: "Inspect traffic chart points; move in practice dungeon",
+                value: "Inspect traffic chart points; move in challenge controls and practice dungeon",
               },
               {
                 label: (
@@ -85,8 +85,11 @@ export default function HelpPage() {
               the active login limiter and the disabled traffic-throttling
               status. Decoy environments show recorded sessions. Storage,
               security and settings report live backend values without
-              mutation forms. The dungeon is a client-side practice preview
-              only.
+              mutation forms. The challenge page shows live server-authoritative
+              session metrics; Guard serves the production dungeon interstitial
+              with a text-only accessible mode that shares the same server
+              endpoints, limits and TTL. The embedded practice dungeon remains
+              a clearly labeled client-side sandbox only.
             </p>
             <p>
               See <TextLink href="/docs">Documentation</TextLink> for endpoint

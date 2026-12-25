@@ -27,6 +27,16 @@ All notable changes to Lieshees are documented here.
   populated synthetic-data dashboard screenshots under `assets/screenshots/`;
   expanded README with interface preview, installer CLI, architecture, security,
   contributing and licensing sections.
+- Added a server-authoritative visitor challenge flow (#1): deterministic
+  Rust maze generator with 8 variants, rune-gate twist and bounded shortest
+  routes; SQLite schema v2 challenge counters; public challenge session/resume/
+  move APIs with CSPRNG seeds, partial observation, TTL/sequence/rate limits,
+  atomic single-use completion and periodic expiry purge; Ed25519-signed
+  scoped clearance cookies verified offline by Guard; policy `challenge` mode
+  with managed/always triggers and route scopes; Guard challenge API proxy,
+  interstitial with accessible text-only fallback and embed frame-ancestor
+  allowlist; dashboard live challenge metrics and policy challenge editor;
+  updated docs/AGENTS/README and A1–A7/Guard integration tests.
 
 ## [0.1.0] - 2026-12-26
 

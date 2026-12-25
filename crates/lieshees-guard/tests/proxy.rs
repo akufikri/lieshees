@@ -122,6 +122,8 @@ fn config(snapshot_path: PathBuf, tls: Option<TlsFiles>) -> GuardConfig {
         upstream_timeout_ms: 1_000,
         snapshot_poll_ms: 50,
         shutdown_grace_ms: 1_000,
+        challenge_backend_url: None,
+        challenge_frame_ancestors: Vec::new(),
     }
 }
 

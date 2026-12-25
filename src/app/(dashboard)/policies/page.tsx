@@ -34,6 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -58,6 +59,7 @@ import {
   humanize,
 } from "@/lib/format";
 import {
+  parsePolicyPaths,
   policyCreateSchema,
   type PolicyCreateValues,
 } from "@/lib/schemas";
@@ -92,13 +94,28 @@ function PolicyCreateDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const form = useForm<PolicyCreateValues>({
     resolver: zodResolver(policyCreateSchema),
-    defaultValues: { domain_id: "" },
+    defaultValues: {
+      domain_id: "",
+      mode: "observe",
+      trigger: "managed",
+      paths: "/protected/*",
+      risk_threshold: "",
+      difficulty: "standard",
+      variant: "auto",
+    },
   });
+  const mode = form.watch("mode");
 
   useEffect(() => {
     if (!open) return;
     form.reset({
       domain_id: defaultDomainId || eligibleDomains[0]?.id || "",
+      mode: "observe",
+      trigger: "managed",
+      paths: "/protected/*",
+      risk_threshold: "",
+      difficulty: "standard",
+      variant: "auto",
     });
     setSubmitError(null);
     setSubmitting(false);
@@ -116,11 +133,29 @@ function PolicyCreateDialog({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const threshold = values.risk_threshold.trim();
+      const document =
+        values.mode === "observe"
+          ? { mode: "observe" }
+          : {
+              mode: "challenge",
+              challenge: {
+                trigger: values.trigger,
+                paths: parsePolicyPaths(values.paths),
+                ...(threshold !== ""
+                  ? { risk_threshold: Number(threshold) }
+                  : {}),
+                difficulty: values.difficulty,
+                ...(values.variant !== "auto"
+                  ? { variant: Number(values.variant) }
+                  : {}),
+              },
+            };
       const created = await apiFetch<Policy>("/api/v1/policies", {
         method: "POST",
         json: {
           domain_id: values.domain_id,
-          document: { mode: "observe" },
+          document,
         },
       });
       onOpenChange(false);
@@ -134,7 +169,7 @@ function PolicyCreateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-4 sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] gap-4 overflow-y-auto sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Create policy</DialogTitle>
           <DialogDescription>
@@ -201,15 +236,193 @@ function PolicyCreateDialog({
             </div>
 
             <div className="grid gap-1.5">
-              <Label>Policy document mode</Label>
-              <div className="flex h-8 items-center rounded-lg border border-input bg-muted/50 px-2.5 text-sm">
-                <code>observe</code>
-              </div>
+              <Label htmlFor="policy-mode">Policy document mode</Label>
+              <Controller
+                control={form.control}
+                name="mode"
+                render={({ field }) => (
+                  <Select
+                    items={{
+                      observe: "Observe only",
+                      challenge: "Challenge matching requests",
+                    }}
+                    value={field.value}
+                    onValueChange={(value) => {
+                      if (typeof value === "string") field.onChange(value);
+                    }}
+                  >
+                    <SelectTrigger id="policy-mode" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="observe">Observe only</SelectItem>
+                      <SelectItem value="challenge">
+                        Challenge matching requests
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                )}
+              />
               <p className="text-xs text-muted-foreground">
-                This backend accepts only{" "}
-                <code>{'{"mode":"observe"}'}</code> policy documents.
+                Observe keeps Guard pass-through unchanged. Challenge serves the
+                server-authoritative dungeon when the route rule and optional
+                risk threshold match.
               </p>
             </div>
+
+            {mode === "challenge" && (
+              <div className="grid gap-4 rounded-lg border border-border bg-muted/30 p-3">
+                <div className="grid gap-1.5">
+                  <Label htmlFor="policy-trigger">Trigger mode</Label>
+                  <Controller
+                    control={form.control}
+                    name="trigger"
+                    render={({ field }) => (
+                      <Select
+                        items={{
+                          managed: "Managed (route + risk threshold)",
+                          always: "Always (any matching route)",
+                        }}
+                        value={field.value}
+                        onValueChange={(value) => {
+                          if (typeof value === "string") field.onChange(value);
+                        }}
+                      >
+                        <SelectTrigger id="policy-trigger" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="managed">
+                            Managed (route + risk threshold)
+                          </SelectItem>
+                          <SelectItem value="always">
+                            Always (any matching route)
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Managed compares request traits against the optional
+                    threshold; blank threshold triggers on any matching route.
+                  </p>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="policy-paths">
+                    Route scopes (comma-separated)
+                  </Label>
+                  <Input
+                    id="policy-paths"
+                    placeholder="/protected/*, /account/settings"
+                    aria-invalid={Boolean(form.formState.errors.paths)}
+                    {...form.register("paths")}
+                  />
+                  {form.formState.errors.paths ? (
+                    <p className="text-xs text-destructive">
+                      {form.formState.errors.paths.message}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Absolute path patterns with a single <code>*</code>{" "}
+                      wildcard; static assets are exempt by default.
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid gap-1.5">
+                  <Label htmlFor="policy-risk">
+                    Static risk threshold (optional)
+                  </Label>
+                  <Input
+                    id="policy-risk"
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    placeholder="Blank = trigger on path match; e.g. 0.5"
+                    aria-invalid={Boolean(form.formState.errors.risk_threshold)}
+                    {...form.register("risk_threshold")}
+                  />
+                  {form.formState.errors.risk_threshold && (
+                    <p className="text-xs text-destructive">
+                      {form.formState.errors.risk_threshold.message}
+                    </p>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    Bounded static request traits only: non-GET/HEAD methods
+                    contribute 0.4, missing Accept or User-Agent 0.3 each. Clean
+                    browser GET traffic scores 0.
+                  </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="policy-difficulty">Difficulty</Label>
+                    <Controller
+                      control={form.control}
+                      name="difficulty"
+                      render={({ field }) => (
+                        <Select
+                          items={{ easy: "Easy", standard: "Standard" }}
+                          value={field.value}
+                          onValueChange={(value) => {
+                            if (typeof value === "string") field.onChange(value);
+                          }}
+                        >
+                          <SelectTrigger id="policy-difficulty" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="easy">Easy</SelectItem>
+                            <SelectItem value="standard">Standard</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="policy-variant">Variant</Label>
+                    <Controller
+                      control={form.control}
+                      name="variant"
+                      render={({ field }) => (
+                        <Select
+                          items={{
+                            auto: "Auto",
+                            "0": "0",
+                            "1": "1",
+                            "2": "2",
+                            "3": "3",
+                            "4": "4",
+                            "5": "5",
+                            "6": "6",
+                            "7": "7 (rune gate)",
+                          }}
+                          value={field.value}
+                          onValueChange={(value) => {
+                            if (typeof value === "string") field.onChange(value);
+                          }}
+                        >
+                          <SelectTrigger id="policy-variant" className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="auto">Auto</SelectItem>
+                            {["0", "1", "2", "3", "4", "5", "6"].map((value) => (
+                              <SelectItem key={value} value={value}>
+                                {value}
+                              </SelectItem>
+                            ))}
+                            <SelectItem value="7">7 (rune gate)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {submitError && (
               <Alert variant="destructive">
@@ -559,8 +772,10 @@ export default function PoliciesPage() {
 
       <div className="grid gap-[18px]">
         <Notice tone="info">
-          Publishing changes the active Guard policy snapshot. Policy documents
-          currently accept only mode <code>observe</code>.
+          Publishing changes the active Guard policy snapshot. Policies support{" "}
+          <code>observe</code> or rule-triggered <code>challenge</code> modes;
+          challenge rules include route scopes, trigger mode, optional static
+          risk threshold, difficulty and variant.
         </Notice>
 
         <Panel contentClassName="p-0">
