@@ -12,6 +12,12 @@ All notable changes to Lieshees are documented here.
 - Added `LICENSING.md` and official license texts (`LICENSE`,
   `LICENSES/CC-BY-SA-4.0.txt`).
 
+### Added
+
+- Added a Lieshees-specific `SECURITY.md` policy with supported versions,
+  private reporting channel, scope, research expectations, and disclosure
+  guidance.
+
 ## [0.1.0] - 2026-12-26
 
 Initial public release.

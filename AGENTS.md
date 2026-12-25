@@ -235,6 +235,8 @@ before blaming CORS or the backend.
   notices live in `THIRD_PARTY_NOTICES.md` and `src/app/fonts/`.
 - When changing user-visible setup/configuration/API behavior, update README
   and CHANGELOG if it affects the release-facing contract.
+- Security reports use GitHub private vulnerability reporting per `SECURITY.md`;
+  do not ask users to post exploit details in public issues.
 
 <!-- The blocks below are managed by Next.js (`next dev`); keep their markers intact. -->
 
