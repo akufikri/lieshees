@@ -1271,6 +1271,38 @@ dialog #find {
 .state-box svg {
   flex: none;
 }
+.traffic-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 148px;
+  padding: 12px 4px 0;
+  overflow-x: auto;
+}
+.traffic-bar {
+  flex: 1 0 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  height: 136px;
+  min-width: 0;
+}
+.traffic-bar span {
+  display: block;
+  width: 100%;
+  max-width: 24px;
+  min-height: 4px;
+  border-radius: 4px 4px 0 0;
+  background: #176947;
+}
+.traffic-bar small {
+  font-size: 10px;
+  color: #5d6b64;
+  white-space: nowrap;
+}
+
 .unavailable-banner {
   display: flex;
   align-items: flex-start;

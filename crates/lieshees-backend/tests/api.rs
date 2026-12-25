@@ -1636,6 +1636,15 @@ async fn static_frontend_serving_keeps_api_and_health_envelopes() {
         .unwrap()
         .to_owned();
     assert!(content_type.contains("text/html"), "{content_type}");
+    assert_eq!(
+        index
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-cache"
+    );
     let body = index.text().await.unwrap();
     assert!(body.contains("lieshees dashboard"));
 
@@ -1653,6 +1662,15 @@ async fn static_frontend_serving_keeps_api_and_health_envelopes() {
         .unwrap()
         .to_owned();
     assert!(content_type.contains("javascript"), "{content_type}");
+    assert_eq!(
+        asset
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "no-cache"
+    );
     assert!(asset.text().await.unwrap().contains("console.log"));
 
     let missing = client
@@ -1915,6 +1933,170 @@ async fn audit_list_requires_admin_and_paginates_real_mutations() {
     assert!(!dump.contains("csrf_hash"));
     assert!(!dump.contains("token_hash"));
     assert!(!dump.contains("totp_secret"));
+
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn operational_views_return_real_backend_data_without_secrets() {
+    let dir = TempDir::new().unwrap();
+    let config = base_config(dir.path());
+    let _admin = setup_admin(&config).await;
+    let token = create_api_token(&config).await;
+    let (backend, base, _resolver) = start_with_mock(config.clone(), Default::default()).await;
+    let client = client();
+
+    let unauth = client
+        .get(format!("{base}/api/v1/traffic"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    let domain = create_domain(
+        &client,
+        &base,
+        &token,
+        "views.example.test",
+        "http://127.0.0.1:9",
+    )
+    .await;
+    let domain_id = domain["id"].as_str().unwrap().to_owned();
+    {
+        let conn = raw_conn(&config);
+        conn.execute(
+            "INSERT INTO events (id, domain_id, occurred_at, rule_ids, action, risk, metadata, incident_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+            rusqlite::params![
+                "evt-view-1",
+                domain_id,
+                "2099-01-01T00:00:00.000000000Z",
+                r#"["rule-view"]"#,
+                "challenge",
+                0.75_f64,
+                r#"{"path":"/login"}"#
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO incidents (id, domain_id, opened_at, status, summary, confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                "inc-view-1",
+                domain_id,
+                "2099-01-01T00:00:00.000000000Z",
+                "open",
+                "Repeated challenge failures",
+                0.9_f64
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO decoy_sessions (id, domain_id, started_at, expires_at, budget_state)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                "decoy-view-1",
+                domain_id,
+                "2099-01-01T00:00:00.000000000Z",
+                "2099-01-01T01:00:00.000000000Z",
+                r#"{"requests":1}"#
+            ],
+        )
+        .unwrap();
+    }
+
+    let traffic = client
+        .get(format!("{base}/api/v1/traffic"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traffic.status(), 200);
+    let traffic: Value = traffic.json().await.unwrap();
+    assert_eq!(traffic["window_days"], 14);
+    assert_eq!(traffic["total_events"], 1);
+    assert_eq!(traffic["window_events"], 1);
+    assert_eq!(traffic["total_incidents"], 1);
+    assert_eq!(traffic["daily"][0]["date"], "2099-01-01");
+    assert_eq!(traffic["daily"][0]["events"], 1);
+    assert_eq!(traffic["actions"][0]["action"], "challenge");
+    assert_eq!(traffic["recent"][0]["id"], "evt-view-1");
+    assert_eq!(traffic["recent"][0]["risk"], 0.75);
+
+    let rate = client
+        .get(format!("{base}/api/v1/rate-limits"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rate.status(), 200);
+    let rate: Value = rate.json().await.unwrap();
+    assert_eq!(rate["login"]["max_failures"], 5);
+    assert_eq!(rate["login"]["window_secs"], 900);
+    assert_eq!(rate["login"]["scope"], "username+ip");
+    assert_eq!(rate["traffic"]["enforcement"], false);
+
+    let decoy = client
+        .get(format!("{base}/api/v1/decoy"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decoy.status(), 200);
+    let decoy: Value = decoy.json().await.unwrap();
+    assert_eq!(decoy["active"], 1);
+    assert_eq!(decoy["total"], 1);
+    assert_eq!(decoy["items"][0]["id"], "decoy-view-1");
+    assert_eq!(decoy["items"][0]["budget_state"]["requests"], 1);
+
+    let storage = client
+        .get(format!("{base}/api/v1/storage"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(storage.status(), 200);
+    let storage: Value = storage.json().await.unwrap();
+    assert!(storage["database"]["size_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(storage["counts"]["domains"], 1);
+    assert_eq!(storage["counts"]["events"], 1);
+    assert_eq!(storage["counts"]["decoy_sessions"], 1);
+    assert_eq!(storage["retention"]["events_days"], 7);
+    assert_eq!(storage["retention"]["audit_days"], 365);
+
+    let security = client
+        .get(format!("{base}/api/v1/security"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(security.status(), 200);
+    let security_text = security.text().await.unwrap();
+    assert!(!security_text.contains(&token));
+    assert!(!security_text.contains("token_hash"));
+    assert!(!security_text.contains("ciphertext"));
+    let security: Value = serde_json::from_str(&security_text).unwrap();
+    assert_eq!(security["master_key_id"], "k1");
+    assert_eq!(security["api_tokens"][0]["name"], "test-token");
+    assert!(security["secrets"].is_array());
+    assert!(security["active_sessions"].as_i64().unwrap() >= 0);
+
+    let settings = client
+        .get(format!("{base}/api/v1/settings"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(settings.status(), 200);
+    let settings: Value = settings.json().await.unwrap();
+    assert_eq!(settings["bind"], config.bind.to_string());
+    assert_eq!(settings["login_max_failures"], 5);
+    assert_eq!(settings["login_window_secs"], 900);
+    assert_eq!(settings["argon2_memory_kib"], 1024);
+    assert_eq!(settings["argon2_iterations"], 1);
+    assert_eq!(settings["argon2_parallelism"], 1);
+    assert_eq!(settings["snapshot_version"], 0);
+    assert_eq!(settings["static_frontend_enabled"], false);
 
     backend.shutdown().await.unwrap();
 }

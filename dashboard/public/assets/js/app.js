@@ -147,9 +147,16 @@ let pg = +read("page") || 0,
   filters = {},
   limit = 10,
   hidden = read("notice") === "1";
-const LIVE_PAGES = [0, 1, 3, 4, 5, 9, 12];
+const LIVE_PAGES = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13];
 const LIVE_SCOPE_PAGES = [0, 1, 3, 4, 5];
-const UNAVAILABLE_PAGES = [2, 6, 8, 10, 11, 13];
+const RESOURCE_PATHS = {
+  traffic: "/api/v1/traffic",
+  rateLimits: "/api/v1/rate-limits",
+  decoy: "/api/v1/decoy",
+  storage: "/api/v1/storage",
+  security: "/api/v1/security",
+  settings: "/api/v1/settings",
+};
 const AUTH_KEY = "lieshees-csrf",
   USER_KEY = "lieshees-user";
 const authState = { user: null, csrf: null, expiresAt: null };
@@ -161,13 +168,19 @@ const listDefs = {
   audit: { path: "/api/v1/audit", query: "?limit=50" },
 };
 const pageDeps = {
-  0: ["metrics", "ready", "domains", "incidents"],
+  0: ["metrics", "ready", "domains", "incidents", "traffic"],
   1: ["domains", "policies"],
+  2: ["traffic", "domains"],
   3: ["events", "domains"],
   4: ["incidents", "domains"],
   5: ["policies", "domains"],
+  6: ["rateLimits"],
+  8: ["decoy", "domains"],
   9: ["metrics", "ready"],
+  10: ["storage"],
+  11: ["security"],
   12: ["audit"],
+  13: ["settings"],
 };
 const mkList = () => ({
   items: [],
@@ -179,21 +192,28 @@ const mkList = () => ({
   loadingMore: false,
   promise: null,
 });
+const mkResource = () => ({ data: null, error: null, loading: false, loaded: false, promise: null });
 const liveState = {
   domains: mkList(),
   policies: mkList(),
   events: mkList(),
   incidents: mkList(),
   audit: mkList(),
-  metrics: { data: null, error: null, loading: false, loaded: false, promise: null },
-  ready: { data: null, error: null, loading: false, loaded: false, promise: null },
+  metrics: mkResource(),
+  ready: mkResource(),
+  traffic: mkResource(),
+  rateLimits: mkResource(),
+  decoy: mkResource(),
+  storage: mkResource(),
+  security: mkResource(),
+  settings: mkResource(),
   verifications: {},
 };
 function resetLiveState() {
   for (const k of ["domains", "policies", "events", "incidents", "audit"])
     Object.assign(liveState[k], mkList());
-  Object.assign(liveState.metrics, { data: null, error: null, loading: false, loaded: false, promise: null });
-  Object.assign(liveState.ready, { data: null, error: null, loading: false, loaded: false, promise: null });
+  for (const k of ["metrics", "ready", ...Object.keys(RESOURCE_PATHS)])
+    Object.assign(liveState[k], mkResource());
   liveState.verifications = {};
 }
 function sessionGet(k) {
@@ -366,9 +386,34 @@ function loadReady(force = false, quiet = false) {
   s.promise = p;
   return p;
 }
+function loadResource(key, force = false, quiet = false) {
+  const s = liveState[key], path = RESOURCE_PATHS[key];
+  if (!s || !path) return Promise.resolve();
+  if (s.loading && s.promise) return s.promise;
+  if (s.loaded && !force) return Promise.resolve();
+  if (s.error && !force) return Promise.resolve();
+  s.loading = true;
+  s.error = null;
+  const p = api("GET", path)
+    .then((d) => { s.data = d; s.loaded = true; s.error = null; })
+    .catch((err) => { s.error = err; })
+    .finally(() => {
+      s.loading = false;
+      s.promise = null;
+      if (!quiet && authState.user) afterLive(key);
+    });
+  s.promise = p;
+  return p;
+}
 function retryLive(key) {
   if (key === "metrics") { liveState.metrics.error = null; loadMetrics(true); return; }
   if (key === "ready") { liveState.ready.error = null; loadReady(true); return; }
+  if (RESOURCE_PATHS[key]) {
+    liveState[key].error = null;
+    liveState[key].loaded = false;
+    loadResource(key, true);
+    return;
+  }
   const s = liveState[key];
   if (!s) return;
   s.error = null;
@@ -377,9 +422,12 @@ function retryLive(key) {
 }
 function reloadLive(keys) {
   return Promise.all(
-    keys.map((k) =>
-      k === "metrics" ? loadMetrics(true, true) : k === "ready" ? loadReady(true, true) : loadList(k, true, true),
-    ),
+    keys.map((k) => {
+      if (k === "metrics") return loadMetrics(true, true);
+      if (k === "ready") return loadReady(true, true);
+      if (RESOURCE_PATHS[k]) return loadResource(k, true, true);
+      return loadList(k, true, true);
+    }),
   );
 }
 function afterLive(key) {
@@ -390,6 +438,7 @@ function ensureDeps() {
   (pageDeps[pg] || []).forEach((k) => {
     if (k === "metrics") loadMetrics();
     else if (k === "ready") loadReady();
+    else if (RESOURCE_PATHS[k]) loadResource(k);
     else loadList(k);
   });
 }
@@ -679,31 +728,28 @@ function draw() {
   const scopeOpts = [all, ...liveNames()];
   if (!scopeOpts.includes(scope)) scope = all;
   const isLive = LIVE_PAGES.includes(pg);
-  const unavailable = UNAVAILABLE_PAGES.includes(pg);
   const badge = isLive
     ? '<span class="mode-badge live">Live backend</span>'
-    : unavailable
-      ? '<span class="mode-badge unavailable">Not available yet</span>'
-      : pg === 7
-        ? '<span class="mode-badge neutral">Client-side preview</span>'
-        : '<span class="mode-badge neutral">Static reference</span>';
+    : pg === 7
+      ? '<span class="mode-badge neutral">Client-side preview</span>'
+      : '<span class="mode-badge neutral">Static reference</span>';
   $("header").innerHTML =
     `<div class="mobile">${single("menu", "mobile()", "Navigation")}</div><div class="crumb">Gateway ${icon("chevron-right")}<strong>${pages[pg]}</strong></div>${badge}<div class="ml-auto flex gap-2 items-center">${single("search", "search()", "Search (Ctrl K)")}${usesLiveScope ? `<select aria-label="Domain scope" onchange="changeDomain(this.value)">${options(scopeOpts, scope)}</select>` : ""}${single("bell", "alerts()", "Notifications")}<button class="avatarBtn" aria-label="Account: ${esc(displayName())}" onclick="account()">${avatar()}</button></div>`;
   const sub = [
     "Protected domains and recent activity across your gateway.",
     "Manage origins, verification and protection modes.",
-    "Traffic telemetry is not collected by the backend yet.",
+    "Security event telemetry aggregated by the backend.",
     "Investigate signals that triggered a rule.",
     "Review related events and document your findings.",
     "Manage domain rules and review version changes.",
-    "Rate-limit rule management is not implemented yet.",
+    "Login protection limits configured by the backend.",
     "Client-side practice puzzle for reviewing the planned challenge flow.",
-    "Decoy environments are not implemented yet.",
+    "Decoy session inventory stored by the backend.",
     "Request processing, monitoring and resource usage.",
-    "Storage usage, backups and retention settings are not exposed yet.",
-    "Key inventory, rotation and transport configuration are not exposed yet.",
+    "Live storage usage, snapshot state and retention defaults from the backend.",
+    "Key, token and session inventory returned by the backend.",
     "Administrative activity on this instance.",
-    "Instance preferences are not exposed by the backend yet.",
+    "Runtime configuration returned by the backend.",
     "A quick guide to operating the gateway.",
     "Guidance for exploring the dashboard.",
   ];
@@ -713,61 +759,40 @@ function draw() {
       : pg === 5
         ? button("Create policy draft", "policyForm()", "plus", "btn primary")
         : "";
-  const banner = unavailable
-    ? `<div class="unavailable-banner" role="note">${icon("circle-alert")}<span>Not implemented yet · this page has no backend data or controls yet.</span></div>`
-    : "";
   $("main").innerHTML =
     `<div class="pagehead"><div><h1>${pages[pg]}</h1><p>${sub[pg]}</p></div>${action}</div>` +
-    banner +
-    `<div id="view"></div><footer>Backend data: Overview, Domains, Policies, Security events, Incidents, System health and Audit logs. Client-side practice preview: Dungeon challenge. Not implemented yet: Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys and Settings. Documentation and Help are static guidance.</footer>`;
+    `<div id="view"></div><footer>Operational pages load from the same-origin Lieshees backend at /api/v1 and /health, including Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys and Settings. Dungeon challenge is a client-side practice preview; Documentation and Help are static guidance.</footer>`;
   const render = [
     overview,
     domainPage,
-    () =>
-      unavailablePage(
-        "Traffic telemetry",
-        "Traffic telemetry is not available yet — the backend does not collect per-request traffic data. Request charts and request tables will appear here once telemetry ingestion exists.",
-      ),
+    operationalViews.trafficPage,
     eventsPage,
     incidentPage,
     policyPage,
-    () =>
-      unavailablePage(
-        "Rate limiting",
-        "Rate limiting is not available yet — the backend does not provide rate-limit rule storage or enforcement. No rules are configured or applied from this dashboard.",
-      ),
+    operationalViews.rateLimitPage,
     dungeon,
-    () =>
-      unavailablePage(
-        "Decoy environments",
-        "Decoy environments are not available yet — the backend does not implement decoy templates, isolation controls or interaction telemetry.",
-      ),
+    operationalViews.decoyPage,
     health,
-    () =>
-      unavailablePage(
-        "Storage and retention",
-        "Storage and retention settings are not available yet — the backend does not expose storage usage, backup status or retention configuration.",
-      ),
-    () =>
-      unavailablePage(
-        "Security and keys",
-        "Security and key management is not available yet — the backend does not expose key inventory, rotation or TLS configuration through this dashboard.",
-      ),
+    operationalViews.storagePage,
+    operationalViews.securityPage,
     audit,
-    () =>
-      unavailablePage(
-        "Settings",
-        "Instance settings are not available yet — the backend does not expose instance preferences or configuration. Account and session details are available from the account menu.",
-      ),
+    operationalViews.settingsPage,
     docs,
     help,
   ];
   render[pg]();
 }
 const view = (h) => ($("#view").innerHTML = h);
-function unavailablePage(title, message) {
-  view(box(title, emptyBox(message)));
-}
+const operationalViews = LiesheesOperationalViews.create({
+  state: liveState,
+  ensureDeps,
+  domainHost,
+  go,
+  ui: {
+    view, box, metrics, pairs, table, tag, mono, esc, count, fmtTime, fmtList,
+    loadingBox, errorBox, emptyBox, info, notice, single, button,
+  },
+});
 function metrics(list) {
   return (
     '<div class="stats">' +
@@ -941,15 +966,28 @@ function overview() {
             : "No domains yet. Add and verify a domain to start.",
         );
   } else domainsHtml = loadingBox("protected domains");
-  const trafficEmpty = box(
+  const trafficState = liveState.traffic;
+  let trafficHtml;
+  if (!trafficState.loaded && trafficState.loading) trafficHtml = loadingBox("traffic summary");
+  else if (!trafficState.loaded && trafficState.error)
+    trafficHtml = errorBox(trafficState.error, "traffic", "Could not load /api/v1/traffic");
+  else if (trafficState.data) {
+    const t = trafficState.data;
+    trafficHtml =
+      metrics([
+        ["Events (14d)", count(t.window_events ?? 0), "activity"],
+        ["Total events", count(t.total_events ?? 0), "shield-alert"],
+        ["Incidents", count(t.total_incidents ?? 0), "layers"],
+      ]) + info("Aggregated from recorded security events by /api/v1/traffic.");
+  } else trafficHtml = info("Traffic summary has not been loaded yet.");
+  const trafficBox = box(
     "Traffic telemetry",
-    emptyBox(
-      "Traffic telemetry is not available yet — the backend does not collect per-request traffic data.",
-    ),
+    trafficHtml,
+    button("Open traffic", "go(2)", "arrow-up-right", "link"),
   );
   view(
     liveTop +
-      `<div class="overview">${trafficEmpty}${status}</div>` +
+      `<div class="overview">${trafficBox}${status}</div>` +
       (!hidden && pendingDomains.length
         ? `<div class="attention">${icon("triangle-alert")}<span>${pendingDomains.length} domain${pendingDomains.length > 1 ? "s are" : " is"} pending DNS verification.</span>${button("Review", "go(1)", "", "link")}${single("x", "hidden=true;store('notice','1');draw()", "Dismiss notice")}</div>`
         : "") +
@@ -1940,7 +1978,7 @@ function docs() {
       [
         [
           "Live pages",
-          "Domains, Policies, Security events, Incidents, Audit logs and Health call the same-origin Lieshees backend at /api/v1 and /health. Mutations require the session cookie plus the X-CSRF-Token header stored by this tab after sign-in.",
+          "Overview, Domains, Traffic, Security events, Incidents, Policies, Rate limiting, Decoy environments, System health, Storage and retention, Security and keys, Audit logs and Settings call the same-origin Lieshees backend at /api/v1 and /health. Mutations require the session cookie plus the X-CSRF-Token header stored by this tab after sign-in.",
         ],
         [
           "Domain onboarding",
@@ -1955,8 +1993,8 @@ function docs() {
           "In a separate environment, verify the backup source and integrity. Stop writes, preserve the current state and restore a consistent SQLite backup using the supported tools. Check database integrity, policy version and administrator access before resuming service. No restore is executed here.",
         ],
         [
-          "Not implemented pages",
-          "Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys and Settings are not backed by the backend yet. They render an honest unavailable state with no data or controls. Dungeon challenge is a client-side algorithmic practice preview and does not verify visitors or change gateway policy.",
+          "Backend status pages",
+          "Traffic aggregates recorded events from /api/v1/traffic; Rate limiting reports the backend login limiter and Guard traffic-throttling status from /api/v1/rate-limits; Decoy environments lists sessions from /api/v1/decoy; Storage and retention reports real file sizes and counts from /api/v1/storage; Security and keys lists metadata from /api/v1/security; Settings returns the runtime configuration from /api/v1/settings. Dungeon challenge is a client-side algorithmic practice preview and does not verify visitors or change gateway policy.",
         ],
         [
           "Static guidance",

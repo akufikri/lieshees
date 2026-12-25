@@ -48,30 +48,32 @@ Untuk pengembangan UI tanpa backend, `npm run dev` (default `http://localhost:43
 - Jika ada respons 401 dari API setelah login, sesi lokal dibersihkan dan layar login muncul lagi.
 - Dialog akun menampilkan username dan role asli dari backend, serta tombol **Log out** (`POST /api/v1/auth/logout` dengan `X-CSRF-Token`) yang membersihkan `sessionStorage` dan kembali ke layar login.
 
-## Halaman live vs belum tersedia
+## Halaman live
 
-Dasbor tidak lagi memuat data mock, sampel, angka contoh, atau grafik simulasi. Semua angka/baris yang tampil berasal dari API backend same-origin, atau berupa state kosong/tidak tersedia yang jujur.
+Dasbor tidak memuat data mock, sampel, angka contoh, atau grafik simulasi. Semua angka dan baris operasional berasal dari API backend same-origin; state kosong ditampilkan bila tabel backend memang kosong.
 
 Halaman live (memakai API backend same-origin):
 
-- **Overview** — metrik live dari `/api/v1/metrics` (snapshot version, domain/policy/event/incident/audit), status kesiapan `/health/ready`, insiden terbaru dan domain terproteksi. Panel **Traffic telemetry** menampilkan state kosong yang jujur karena backend belum mengumpulkan data trafik per-request.
+- **Overview** — metrik live dari `/api/v1/metrics` (snapshot version, domain/policy/event/incident/audit), status kesiapan `/health/ready`, ringkasan trafik dari `/api/v1/traffic`, insiden terbaru dan domain terproteksi.
 - **Domains** — daftar domain (`GET /api/v1/domains`), tambah domain (`POST /api/v1/domains`, instruksi TXT `name`/`value`/`expires_at` ditampilkan sekali setelah pembuatan), verifikasi (`POST /api/v1/domains/{id}/verify`), ubah upstream (`PATCH /api/v1/domains/{id}`). Tidak ada aksi hapus karena backend belum menyediakannya.
-- **Policies** — daftar versi policy (`GET /api/v1/policies`), buat draft untuk domain terverifikasi dengan dokumen `{"mode":"observe"}` (`POST /api/v1/policies`), publish (`POST /api/v1/policies/{id}/publish`), rollback ke versi `superseded` (`POST /api/v1/policies/{id}/rollback`), menampilkan state, versi, dan `snapshot_version` dari respons.
+- **Traffic** — agregat event 14 hari dari `/api/v1/traffic` (volume harian, action breakdown, recent events).
 - **Security events** — `GET /api/v1/events` dengan paginasi cursor (`next_cursor`), filter lokal, dan modal detail read-only.
 - **Incidents** — `GET /api/v1/incidents` dengan paginasi cursor dan modal detail read-only.
+- **Policies** — daftar versi policy (`GET /api/v1/policies`), buat draft untuk domain terverifikasi dengan dokumen `{"mode":"observe"}` (`POST /api/v1/policies`), publish (`POST /api/v1/policies/{id}/publish`), rollback ke versi `superseded` (`POST /api/v1/policies/{id}/rollback`), menampilkan state, versi, dan `snapshot_version` dari respons.
+- **Rate limiting** — konfigurasi login limiter dan status traffic throttling dari `/api/v1/rate-limits`.
+- **Decoy environments** — inventaris sesi decoy dari `/api/v1/decoy`.
+- **System health** — status `/health/ready` dan metrik `/api/v1/metrics`.
+- **Storage and retention** — ukuran database/WAL/snapshot, jumlah record, dan default retention dari `/api/v1/storage`.
+- **Security and keys** — metadata key, token API, sesi aktif, dan recovery code dari `/api/v1/security` (tanpa hash/ciphertext).
 - **Audit logs** — `GET /api/v1/audit` dengan paginasi cursor, menampilkan actor, action, target, time, outcome, dan policy version; detail read-only.
-- **System health** — status `/health/ready` dan metrik `/api/v1/metrics`. Tidak ada lagi pratinjau skenario, angka CPU/memori/disk contoh, daftar proses, atau event sistem palsu.
-
-Halaman belum diimplementasikan (tidak punya API backend; hanya menampilkan state kosong yang jujur, tanpa data atau kontrol palsu):
-
-- **Traffic** (telemetri trafik), **Rate limiting**, **Decoy environments**, **Storage and retention**, **Security and keys**, **Settings**.
+- **Settings** — konfigurasi runtime dari `/api/v1/settings`.
 
 Halaman lain:
 
 - **Dungeon challenge** — pratinjau algoritmik sisi klien (lihat bagian di bawah), bukan verifikasi backend.
-- **Documentation** dan **Help** — teks panduan statis yang menjelaskan halaman live dan halaman yang belum tersedia.
+- **Documentation** dan **Help** — teks panduan statis.
 
-Banner **Not implemented yet**, badge header (**Live backend**, **Not available yet**, **Client-side preview**, **Static reference**), dan footer menjelaskan status tiap halaman.
+Badge header (**Live backend**, **Client-side preview**, **Static reference**) dan footer menjelaskan status tiap halaman.
 
 ## Dungeon challenge
 
@@ -79,14 +81,15 @@ Halaman Dungeon challenge adalah pratinjau latihan sisi klien tanpa data atau st
 
 ## Mengembangkan dan verifikasi
 
-- `src/pages/index.astro` memuat kerangka semantik (layar boot, `#authGate` untuk login, `aside`, `#shell`, `header`, `main#main`, `dialog`, `#toast`) dan memuat aset lokal dari `/assets/`: `css/tailwind.css`, `css/style.css`, `js/icons.js`, `js/dungeon.js`, `js/app.js`.
-- `public/assets/js/app.js` berisi klien API, gate login, halaman live, state jujur untuk halaman belum tersedia, dan integrasi dungeon. `public/assets/js/icons.js` berisi subset SVG Lucide. `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi (`LiesheesDungeon`: `variants`, `difficulties`, `create`, `begin`, `step`) dengan generator deterministik per varian.
-- `public/assets/css/style.css` mengatur visual, breakpoint, serta komponen login gate, badge status halaman (`mode-badge`), banner halaman belum tersedia (`unavailable-banner`), state loading/error/empty, dan tabel/form. `public/assets/css/tailwind.css` sudah dikompilasi.
+- `src/pages/index.astro` memuat kerangka semantik (layar boot, `#authGate` untuk login, `aside`, `#shell`, `header`, `main#main`, `dialog`, `#toast`) dan memuat aset lokal dari `/assets/`: `css/tailwind.css`, `css/style.css`, `js/icons.js`, `js/dungeon.js`, `js/operational-views.js`, `js/app.js`.
+- `public/assets/js/app.js` berisi klien API, gate login, state resource generik, halaman inti, dan integrasi dungeon. `public/assets/js/operational-views.js` berisi view Traffic, Rate limiting, Decoy environments, Storage and retention, Security and keys, dan Settings yang menerima `state` dan helper UI lewat factory `LiesheesOperationalViews.create(ctx)`. `public/assets/js/icons.js` berisi subset SVG Lucide. `public/assets/js/dungeon.js` adalah modul UMD tanpa dependensi (`LiesheesDungeon`: `variants`, `difficulties`, `create`, `begin`, `step`) dengan generator deterministik per varian.
+- `public/assets/css/style.css` mengatur visual, breakpoint, serta komponen login gate, badge status halaman (`mode-badge`), grafik batang trafik, state loading/error/empty, dan tabel/form. `public/assets/css/tailwind.css` sudah dikompilasi.
 - `astro.config.mjs` memakai `output: "static"`, `prefetch: false`, dan `devToolbar: { enabled: false }`; script npm menonaktifkan telemetri Astro (`ASTRO_TELEMETRY_DISABLED=1`).
 - Pengujian modul dungeon ada di `tests/dungeon.test.cjs` dan memuat `../public/assets/js/dungeon.js`:
 
 ```sh
 node --check public/assets/js/app.js
+node --check public/assets/js/operational-views.js
 node --test tests/dungeon.test.cjs
 npm run build
 ```

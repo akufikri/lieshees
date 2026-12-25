@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::extract::{
     ConnectInfo, Extension, FromRequest, FromRequestParts, Path, Query, Request, State,
 };
-use axum::http::header::{AUTHORIZATION, COOKIE, SET_COOKIE};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, COOKIE, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -31,6 +31,9 @@ use crate::error::{ApiError, BackendError};
 use crate::rate_limit::LoginRateLimiter;
 use crate::snapshot::{self, SnapshotState, WrittenSnapshot};
 use crate::timeutil::{after_secs, format_ts, now_rfc3339, now_utc, parse_ts};
+use crate::views::{
+    get_decoy, get_rate_limits, get_security, get_settings, get_storage, get_traffic,
+};
 
 const MAX_BODY_BYTES: usize = 1 << 20;
 const MAX_LIST_LIMIT: usize = 200;
@@ -69,6 +72,11 @@ async fn request_id_middleware(mut req: Request, next: Next) -> Response {
         response
             .headers_mut()
             .insert(HeaderName::from_static("x-request-id"), value);
+    }
+    if !response.headers().contains_key(CACHE_CONTROL) {
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     response
 }
@@ -292,6 +300,12 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .route("/incidents", get(list_incidents))
         .route("/metrics", get(get_metrics))
         .route("/audit", get(list_audit))
+        .route("/traffic", get(get_traffic))
+        .route("/rate-limits", get(get_rate_limits))
+        .route("/decoy", get(get_decoy))
+        .route("/storage", get(get_storage))
+        .route("/security", get(get_security))
+        .route("/settings", get(get_settings))
         .fallback(not_found_fallback)
         .method_not_allowed_fallback(method_not_allowed_fallback);
     let mut router = Router::new().nest("/health", health).nest("/api/v1", api);
@@ -829,7 +843,7 @@ fn encode_cursor(rowid: i64) -> String {
     URL_SAFE_NO_PAD.encode(rowid.to_string())
 }
 
-fn parse_json_or_raw(raw: Option<String>) -> Value {
+pub(crate) fn parse_json_or_raw(raw: Option<String>) -> Value {
     match raw {
         Some(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
         None => Value::Null,

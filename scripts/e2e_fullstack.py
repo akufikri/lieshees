@@ -979,6 +979,39 @@ def run_e2e(stack: Stack) -> dict:
 
             wait_until("system health live readiness and metrics", 15, health_loaded)
 
+            # --- Operational pages: every page reads backend API data ---
+            operational_checks = {
+                "Traffic": ["Daily event volume", "Actions in window", "/api/v1/traffic"],
+                "Rate limiting": ["Login rate limiter", "Traffic throttling"],
+                "Decoy environments": ["Decoy sessions", "/api/v1/decoy"],
+                "Storage and retention": ["Storage usage", "Retention defaults"],
+                "Security and keys": ["Key and session inventory", "API tokens"],
+                "Settings": ["Runtime configuration", "/api/v1/settings"],
+            }
+            for label, markers in operational_checks.items():
+                click_nav(page, label)
+
+                def operational_loaded(markers=markers) -> bool:
+                    return bool(
+                        page.evaluate(
+                            """(markers) => {
+                                const main = document.querySelector('#main');
+                                const text = main ? main.innerText : '';
+                                const live = document.querySelector('.mode-badge.live');
+                                return !!live
+                                    && live.innerText.includes('Live backend')
+                                    && !text.includes('Could not load')
+                                    && !text.includes('Not implemented yet')
+                                    && !text.includes('Local prototype simulation')
+                                    && markers.every((m) => text.includes(m));
+                            }""",
+                            markers,
+                        )
+                    )
+
+                wait_until(f"{label} API-backed view", 15, operational_loaded)
+                assert_no_secrets(page, [password, stack.recovery_code, token, str(tempdir)], label)
+
             # --- Dungeon challenge: generated Standard layout with twist + controls ---
             click_nav(page, "Dungeon challenge")
             page.locator("#maze").wait_for(state="visible", timeout=10000)

@@ -10,6 +10,7 @@ mod error;
 mod rate_limit;
 mod snapshot;
 mod timeutil;
+mod views;
 
 use std::net::SocketAddr;
 use std::path::Path;

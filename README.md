@@ -10,16 +10,19 @@ is served same-origin by the backend.
 recovery codes; session cookies with CSRF protection; bearer tokens and logout;
 domain draft creation with DNS TXT verification, verification and upstream
 editing; policy drafts, publish and rollback; read-only Events, Incidents and
-Audit views; backend health endpoints and Guard metrics. Policy publication
-currently documents `{"mode":"observe"}` only.
+Audit views; backend health endpoints and Guard metrics. The dashboard has no
+mock, sample or simulated data: every operational page reads a backend API,
+including traffic aggregates (`/api/v1/traffic`), login rate-limit and Guard
+status (`/api/v1/rate-limits`), decoy session inventory (`/api/v1/decoy`),
+storage and retention (`/api/v1/storage`), key/token metadata
+(`/api/v1/security`) and runtime configuration (`/api/v1/settings`). Policy
+publication currently documents `{"mode":"observe"}` only.
 
-**Not implemented yet:** the dashboard contains no mock, sample or simulated
-data. Traffic telemetry, rate limiting, decoy environments, storage/retention
-settings, security/key management and instance settings have no backend API;
-their pages render honest "not available yet" empty states. Rate limiting is
-not an active traffic control. The dungeon challenge is a dynamic client-side
-practice preview, not server-verified. Backup automation, key rotation,
-PostgreSQL, post-quantum cryptography and AI detection are not implemented.
+**Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
+decoy routing, active retention cleanup, master-key rotation and server-side
+challenge verification. The dungeon challenge is a dynamic client-side practice
+preview. Backup automation, PostgreSQL, post-quantum cryptography and AI
+detection are not implemented.
 
 ## Architecture at a glance
 
@@ -191,11 +194,10 @@ verification and a hardened anti-AI implementation are **not built yet**.
 - Full browser E2E: `python3 scripts/e2e_fullstack.py` covers recovery-code
   login, live Domains upstream edit, SQLite → snapshot → Guard → upstream B,
   unknown Host 421, policies, audit and health, and writes the screenshots.
-- Dashboard data audit: live pages read only `/api/v1` and `/health/ready`
-  data; unimplemented pages (Traffic, Rate limiting, Decoy environments,
-  Storage and retention, Security and keys, Settings) show honest empty
-  states with no controls or fabricated values. Documentation and Help are
-  static guidance, and the Dungeon challenge remains a client-side preview.
+- Dashboard data audit: operational pages read only `/api/v1` and
+  `/health/ready` data, including Traffic, Rate limiting, Decoy environments,
+  Storage and retention, Security and keys and Settings. Documentation and Help
+  are static guidance; the Dungeon challenge remains a client-side preview.
 - Embed widget: `python3.11 dashboard/tests/embed_widget_verify.py` (204 checks).
   Playwright requires Python 3.11; the E2E script also supports a system Edge
   fallback when its normal browser path is unavailable.
@@ -205,8 +207,8 @@ verification and a hardened anti-AI implementation are **not built yet**.
 - The admin API binds to loopback in the example configuration and uses HTTP;
   deploy behind a trusted TLS-terminating proxy for remote access.
 - Master-key rotation and multi-key migration are not implemented.
-- Event ingestion, active traffic controls, server-side challenge verification
-  and decoy environments are not implemented.
+- Event ingestion, active traffic throttling, server-side challenge
+  verification, decoy routing and retention cleanup are not implemented.
 - `docs/` contains local-only design material and is not included in this repo.
 - Screenshots are Chromium captures; no formal WCAG audit has been completed.
 
