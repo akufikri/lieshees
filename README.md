@@ -9,7 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg" alt="License: AGPL-3.0-or-later"></a>
   <a href="LICENSES/CC-BY-SA-4.0.txt"><img src="https://img.shields.io/badge/docs-CC--BY--SA--4.0-lightgrey.svg" alt="Docs: CC BY-SA 4.0"></a>
-  <a href="https://github.com/akufikri/lieshees/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-blue.svg" alt="Release v0.1.0"></a>
+  <a href="https://github.com/akufikri/lieshees/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-blue.svg" alt="Release v0.2.0"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-workspace-orange.svg" alt="Rust workspace"></a>
   <a href="package.json"><img src="https://img.shields.io/badge/Next.js-16-black.svg" alt="Next.js 16"></a>
 </p>
@@ -216,7 +216,7 @@ v8, react-hook-form and zod. The Rust workspace uses SQLite through bundled
 
 Tagged releases are published on
 [GitHub Releases](https://github.com/akufikri/lieshees/releases). The current
-version is **v0.1.0**; release notes and the change history are in
+version is **v0.2.0**; release notes and the change history are in
 [`CHANGELOG.md`](CHANGELOG.md).
 
 This is a source release. Build local release binaries with:

@@ -2,7 +2,7 @@
 
 All notable changes to Lieshees are documented here.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
 
 ### Fixed
 
