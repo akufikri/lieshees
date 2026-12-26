@@ -255,6 +255,13 @@ or a rule-triggered `challenge` document:
   methods +0.4, missing `Accept` +0.3, missing `User-Agent` +0.3; clean browser
   GET traffic scores 0). A blank threshold triggers on any matched route.
   `always` challenges every matched route.
+- **Path canonicalization:** Guard and the challenge backend canonicalize the
+  request path before scope matching, exemption checks, clearance validation
+  and upstream forwarding. Dot segments (`.`/`..`), percent-encoded separators
+  and backslashes, literal backslashes, and duplicate slashes are normalized;
+  scope matching is ASCII case-insensitive while forwarding preserves the
+  original path case, and trailing slashes are preserved. Query strings are
+  forwarded unchanged but ignored for matching.
 - **Server authority:** the backend generates the maze with a CSPRNG seed,
   stores opaque-session-hash state in SQLite and validates every N/S/E/W move.
   Responses contain only a minimal partial observation (position, discovered

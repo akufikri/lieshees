@@ -91,6 +91,15 @@ fn set_cookies(response: &reqwest::Response) -> Vec<String> {
         .collect()
 }
 
+async fn raw_guard_get(addr: std::net::SocketAddr, host: &str, path: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    String::from_utf8_lossy(&response).into_owned()
+}
+
 fn cookie_pair(raw: &str) -> String {
     raw.split(';').next().unwrap().trim().to_owned()
 }
@@ -288,12 +297,46 @@ async fn guard_trigger_clearance_interstitial_and_backend_failure_modes() {
     }
     assert_eq!(upstream.hits.load(Ordering::SeqCst), 3);
 
+    // Non-canonical paths must resolve to the same protected scope, never
+    // bypass it and reach the upstream.
+    let host_header = format!("app.example.test:{}", guard_public.port());
+    for variant in [
+        "/./protected/action",
+        "/foo/../protected/action",
+        "/protected\\action",
+        "/%2e/protected/action",
+        "/../protected/action",
+        "/static/../protected/action",
+        "//protected//action",
+        "/protected%2faction",
+        "/protected%5caction",
+        "/./protected/action?x=1",
+        "/PROTECTED/action",
+    ] {
+        let raw = raw_guard_get(guard_public, &host_header, variant).await;
+        assert!(
+            raw.starts_with("HTTP/1.1 403"),
+            "variant {variant}: {}",
+            &raw[..raw.len().min(160)]
+        );
+        assert!(raw.contains("Verify to continue"), "variant {variant}");
+    }
+    let absolute_target = format!("http://{host_header}/./protected/action");
+    let raw = raw_guard_get(guard_public, &host_header, &absolute_target).await;
+    assert!(
+        raw.starts_with("HTTP/1.1 403"),
+        "absolute-form: {}",
+        &raw[..raw.len().min(160)]
+    );
+    assert!(raw.contains("Verify to continue"), "absolute-form");
+    assert_eq!(upstream.hits.load(Ordering::SeqCst), 3);
+
     // Public challenge API is proxied to the backend without admin auth.
     let issued = client
         .post(format!("{guard_base}/api/v1/challenge/sessions"))
         .header("accept", "application/json")
         .header("user-agent", "clean-browser")
-        .json(&json!({"host": "app.example.test", "path": "/protected/action"}))
+        .json(&json!({"host": "app.example.test", "path": "/./protected/action"}))
         .send()
         .await
         .unwrap();

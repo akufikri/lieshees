@@ -4,6 +4,14 @@ All notable changes to Lieshees are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Canonicalize Guard and challenge API request paths before case-insensitive
+  challenge scope matching, static/API exemptions, clearance verification and
+  upstream forwarding, closing unauthenticated scope bypasses via `.`/`..`
+  segments, percent-encoded dots or separators, backslashes, duplicate slashes
+  and case variants (#39).
+
 ### Changed
 
 - Relicensed software from MIT to `AGPL-3.0-or-later` and documentation to

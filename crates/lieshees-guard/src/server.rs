@@ -22,7 +22,8 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use lieshees_core::challenge::{
-    is_challenge_api_path, is_static_asset_path, verify_clearance, ChallengeTrigger,
+    canonicalize_request_path, is_challenge_api_path, is_static_asset_path, verify_clearance,
+    ChallengeTrigger,
 };
 use lieshees_core::{
     canonical_hostname, canonicalize_host_header, SnapshotError, ValidatedSnapshot,
@@ -713,7 +714,10 @@ async fn handle_proxy(
         }
     };
 
-    let path = req.uri().path().to_owned();
+    let path = match canonicalize_request_path(req.uri().path()) {
+        Ok(path) => path,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "Invalid request path"),
+    };
     if is_challenge_api_path(&path) {
         state
             .counters
@@ -733,7 +737,7 @@ async fn handle_proxy(
         let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
         return match tokio::time::timeout(
             timeout,
-            forward_challenge_api(req, &backend_origin, &state, &host, peer),
+            forward_challenge_api(req, &backend_origin, &state, &host, peer, &path),
         )
         .await
         {
@@ -853,7 +857,7 @@ async fn handle_proxy(
     }
 
     let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
-    match tokio::time::timeout(timeout, forward_request(req, &upstream, &state)).await {
+    match tokio::time::timeout(timeout, forward_request(req, &upstream, &state, &path)).await {
         Err(_) => {
             state
                 .counters
@@ -1030,6 +1034,7 @@ async fn forward_challenge_api(
     state: &GuardState,
     host: &str,
     peer: SocketAddr,
+    path: &str,
 ) -> Result<Response<ProxyBody>, ProxyError> {
     let (parts, body) = req.into_parts();
     let body_bytes = match read_body_limited(body, state.config.max_body_bytes).await {
@@ -1037,11 +1042,10 @@ async fn forward_challenge_api(
         Err(ReadBodyError::TooLarge) => return Err(ProxyError::BodyTooLarge),
         Err(ReadBodyError::Read) => return Err(ProxyError::BadRequest),
     };
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let path_and_query = match parts.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
     if !path_and_query.starts_with('/') {
         return Err(ProxyError::BadRequest);
     }
@@ -1117,6 +1121,7 @@ async fn forward_request(
     req: Request<Incoming>,
     upstream_origin: &str,
     state: &GuardState,
+    path: &str,
 ) -> Result<Response<ProxyBody>, ProxyError> {
     let (parts, body) = req.into_parts();
     let body_bytes = match read_body_limited(body, state.config.max_body_bytes).await {
@@ -1124,11 +1129,10 @@ async fn forward_request(
         Err(ReadBodyError::TooLarge) => return Err(ProxyError::BodyTooLarge),
         Err(ReadBodyError::Read) => return Err(ProxyError::BadRequest),
     };
-    let path_and_query = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
+    let path_and_query = match parts.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
     if !path_and_query.starts_with('/') {
         return Err(ProxyError::BadRequest);
     }

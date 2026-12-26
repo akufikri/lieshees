@@ -9,9 +9,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use lieshees_core::canonical_hostname;
 use lieshees_core::challenge::{
-    clearance_key_id, derive_clearance_seed, generate_layout_with_move_limit, hash_binding_token,
-    is_challenge_api_path, is_static_asset_path, sign_clearance, ChallengeState, ClearanceClaims,
-    Direction, MoveOutcome, Observation, CLEARANCE_TTL_SECS, MAX_STATE_BYTES,
+    canonicalize_request_path, clearance_key_id, derive_clearance_seed,
+    generate_layout_with_move_limit, hash_binding_token, is_challenge_api_path,
+    is_static_asset_path, sign_clearance, ChallengeState, ClearanceClaims, Direction, MoveOutcome,
+    Observation, CLEARANCE_TTL_SECS, MAX_STATE_BYTES,
 };
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
@@ -186,16 +187,24 @@ pub(crate) async fn issue_session(
                 .into_response()
         }
     };
-    let path = req.path.trim().to_owned();
-    if path.is_empty()
-        || path.len() > 2048
-        || !path.starts_with('/')
-        || path.bytes().any(|b| !(0x21..=0x7e).contains(&b))
+    let raw_path = req.path.trim();
+    if raw_path.is_empty()
+        || raw_path.len() > 2048
+        || !raw_path.starts_with('/')
+        || raw_path.bytes().any(|b| !(0x21..=0x7e).contains(&b))
     {
         return ApiError::validation_failed("invalid challenge request path")
             .with_rid(rid)
             .into_response();
     }
+    let path = match canonicalize_request_path(raw_path) {
+        Ok(path) if path.len() <= 2048 => path,
+        _ => {
+            return ApiError::validation_failed("invalid challenge request path")
+                .with_rid(rid)
+                .into_response();
+        }
+    };
     if is_static_asset_path(&path) || is_challenge_api_path(&path) {
         return ApiError::not_found("challenge is not configured for this path")
             .with_rid(rid)
