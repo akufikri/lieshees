@@ -34,6 +34,10 @@ pub struct GuardConfig {
     pub challenge_backend_url: Option<String>,
     #[serde(default)]
     pub challenge_frame_ancestors: Vec<String>,
+    #[serde(default)]
+    pub telemetry_url: Option<String>,
+    #[serde(default)]
+    pub telemetry_token_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,6 +150,32 @@ impl GuardConfig {
                 ));
             }
         }
+        match (&self.telemetry_url, &self.telemetry_token_path) {
+            (None, None) => {}
+            (Some(url), Some(path)) if !path.as_os_str().is_empty() => {
+                let uri: http::Uri = url
+                    .parse()
+                    .map_err(|_| ConfigError::Invalid("invalid telemetry_url".into()))?;
+                let host = uri.host().and_then(|h| {
+                    h.trim_matches(&['[', ']'][..])
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                });
+                if uri.scheme_str() != Some("http")
+                    || !host.is_some_and(|ip| ip.is_loopback())
+                    || uri.authority().is_none_or(|a| a.as_str().contains('@'))
+                    || uri.path_and_query().map(|p| p.as_str())
+                        != Some("/internal/telemetry/events")
+                {
+                    return Err(ConfigError::Invalid("telemetry_url must be an HTTP loopback IP URL ending in /internal/telemetry/events".into()));
+                }
+            }
+            _ => {
+                return Err(ConfigError::Invalid(
+                    "telemetry_url and telemetry_token_path must both be set".into(),
+                ))
+            }
+        }
         if self.challenge_frame_ancestors.len() > 16 {
             return Err(ConfigError::Invalid(
                 "challenge_frame_ancestors must contain at most 16 origins".into(),
@@ -193,12 +223,33 @@ mod tests {
             shutdown_grace_ms: default_shutdown_grace_ms(),
             challenge_backend_url: None,
             challenge_frame_ancestors: Vec::new(),
+            telemetry_url: None,
+            telemetry_token_path: None,
         }
     }
 
     #[test]
     fn accepts_defaults() {
         valid_config().validate().unwrap();
+    }
+
+    #[test]
+    fn telemetry_is_opt_in_and_only_accepts_loopback_literal() {
+        let mut c = valid_config();
+        c.validate().unwrap();
+        c.telemetry_url = Some("http://127.0.0.1:8081/internal/telemetry/events".into());
+        assert!(c.validate().is_err());
+        c.telemetry_token_path = Some(PathBuf::from("token"));
+        c.validate().unwrap();
+        for url in [
+            "http://localhost:8081/internal/telemetry/events",
+            "http://192.0.2.1:8081/internal/telemetry/events",
+            "http://127.0.0.1:8081/internal/telemetry/events?secret=x",
+            "http://user@127.0.0.1:8081/internal/telemetry/events",
+        ] {
+            c.telemetry_url = Some(url.into());
+            assert!(c.validate().is_err(), "{url}");
+        }
     }
 
     #[test]

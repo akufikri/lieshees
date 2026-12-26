@@ -17,7 +17,8 @@ export function TrafficChart({ daily }: { daily: DailyTraffic[] }) {
   }
 
   const maxEvents = Math.max(1, ...daily.map((day) => day.events));
-  const maxRisk = Math.max(1, ...daily.map((day) => day.max_risk));
+  const risks = daily.flatMap((day) => day.max_risk == null ? [] : [day.max_risk]);
+  const maxRisk = Math.max(1, ...risks);
   const count = daily.length;
   const xAt = (index: number) =>
     count > 1 ? (index / (count - 1)) * 800 : 400;
@@ -39,15 +40,13 @@ export function TrafficChart({ daily }: { daily: DailyTraffic[] }) {
           daily[0].events,
         )} L800 100 Z`
       : `${eventPath} L800 100 L0 100 Z`;
-  const riskPath =
-    count === 1
-      ? `M0 ${yRisk(daily[0].max_risk)} L800 ${yRisk(daily[0].max_risk)}`
-      : daily
-          .map(
-            (day, index) =>
-              `${index ? "L" : "M"}${xAt(index)} ${yRisk(day.max_risk)}`,
-          )
-          .join(" ");
+  const riskPath = daily
+    .map((day, index) => {
+      if (day.max_risk == null) return "";
+      const command = index > 0 && daily[index - 1].max_risk != null ? "L" : "M";
+      return `${command}${xAt(index)} ${yRisk(day.max_risk)}`;
+    })
+    .join(" ");
 
   const active = activeIndex === null ? null : daily[activeIndex];
   const activeX = activeIndex === null ? 0 : xAt(activeIndex) / 8;
@@ -107,7 +106,7 @@ export function TrafficChart({ daily }: { daily: DailyTraffic[] }) {
               {formatNumber(Math.round((maxEvents * level) / 100))}
             </span>
             <span className="absolute left-full ml-2.5 -translate-y-1/2 text-[11px] text-muted-foreground">
-              {formatDecimal((maxRisk * level) / 100, 2)}
+              {risks.length ? formatDecimal((maxRisk * level) / 100, 2) : "—"}
             </span>
           </div>
         ))}
@@ -152,6 +151,18 @@ export function TrafficChart({ daily }: { daily: DailyTraffic[] }) {
               strokeLinejoin="round"
               vectorEffect="non-scaling-stroke"
             />
+            {daily.map((day, index) =>
+              day.max_risk == null ? null : (
+                <circle
+                  key={day.date}
+                  cx={xAt(index)}
+                  cy={yRisk(day.max_risk)}
+                  r="2"
+                  fill="#ce8a28"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ),
+            )}
             {activeIndex !== null && (
               <line
                 x1={xAt(activeIndex)}

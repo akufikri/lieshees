@@ -2133,5 +2133,79 @@ async fn operational_views_return_real_backend_data_without_secrets() {
     assert_eq!(settings["snapshot_version"], 0);
     assert_eq!(settings["static_frontend_enabled"], false);
 
+    {
+        let conn = raw_conn(&config);
+        conn.execute(
+            "INSERT INTO events (id, domain_id, occurred_at, hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            rusqlite::params![
+                "evt-telemetry", domain_id, "2099-01-02T00:00:00.000000000Z",
+                "views.example.test", "GET", "other", 4, 13, "challenge", 7
+            ],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO events (id, domain_id, occurred_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["evt-unknown", domain_id, "2099-01-02T00:00:01.000000000Z"],
+        )
+        .unwrap();
+    }
+    let traffic: Value = client
+        .get(format!("{base}/api/v1/traffic"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let daily = traffic["daily"].as_array().unwrap();
+    assert_eq!(daily[0]["avg_risk"], 0.75);
+    assert!(daily[1]["avg_risk"].is_null());
+    assert!(daily[1]["max_risk"].is_null());
+    let actions = traffic["actions"].as_array().unwrap();
+    assert!(actions
+        .iter()
+        .any(|item| item["action"] == "challenge" && item["count"] == 2));
+    assert!(actions
+        .iter()
+        .any(|item| item["action"] == "unknown" && item["count"] == 1));
+    let recent = traffic["recent"].as_array().unwrap();
+    let telemetry = recent
+        .iter()
+        .find(|event| event["id"] == "evt-telemetry")
+        .unwrap();
+    assert_eq!(telemetry["outcome"], "challenge");
+    assert!(telemetry["action"].is_null());
+    assert!(telemetry["risk"].is_null());
+    assert_eq!(telemetry["hostname"], "views.example.test");
+    assert_eq!(telemetry["method"], "GET");
+    assert_eq!(telemetry["route_label"], "other");
+    assert_eq!(telemetry["status_class"], 4);
+    assert_eq!(telemetry["duration_ms"], 13);
+    assert_eq!(telemetry["snapshot_version"], 7);
+    let legacy = recent
+        .iter()
+        .find(|event| event["id"] == "evt-view-1")
+        .unwrap();
+    assert_eq!(legacy["action"], "challenge");
+    assert!(legacy["outcome"].is_null());
+    let events: Value = client
+        .get(format!("{base}/api/v1/events"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let telemetry = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["id"] == "evt-telemetry")
+        .unwrap();
+    assert_eq!(telemetry["outcome"], "challenge");
+    assert!(telemetry["risk"].is_null());
+
     backend.shutdown().await.unwrap();
 }

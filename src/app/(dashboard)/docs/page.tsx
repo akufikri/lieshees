@@ -189,7 +189,7 @@ GET  /api/v1/policies?domain_id=<uuid>&state=draft&limit=50`}</CodeBlock>
         <Panel title="Current backend limits">
           <ul className="grid gap-2 text-sm leading-relaxed text-muted-foreground sm:grid-cols-2">
             {[
-              "Live request telemetry ingestion is not implemented; traffic views aggregate stored events only.",
+              "Request telemetry is opt-in and bounded; traffic views include stored events only and do not prove complete coverage.",
               "Guard traffic throttling and temporary block rules are not implemented.",
               "Decoy routing is not implemented. Challenge verification uses server-authoritative state and offline Guard clearance checks, with bounded static request risk only (no ML/behavioral scoring or third-party attestation).",
               "Expired challenge rows are purged on a periodic loop; backup automation and other retention cleanups are not implemented.",

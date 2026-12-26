@@ -50,6 +50,7 @@ pub(crate) struct AppState {
     pub limiter: Arc<LoginRateLimiter>,
     pub challenge_limits: Arc<crate::challenge::ChallengeLimiters>,
     pub snapshot_state: Arc<SnapshotState>,
+    pub telemetry_token_hash: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -328,6 +329,9 @@ pub(crate) fn build_router(state: Arc<AppState>) -> Router {
         .fallback(not_found_fallback)
         .method_not_allowed_fallback(method_not_allowed_fallback);
     let mut router = Router::new().nest("/health", health).nest("/api/v1", api);
+    if state.telemetry_token_hash.is_some() {
+        router = router.route("/internal/telemetry/events", post(crate::telemetry::ingest));
+    }
     router = match &state.config.static_dir {
         Some(dir) => router.fallback_service(
             tower_http::services::ServeDir::new(dir).append_index_html_on_directories(true),
@@ -1995,7 +1999,8 @@ async fn list_events_inner(
         .run(move |conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, domain_id, occurred_at, rule_ids, action, risk, metadata,
-                        incident_id, rowid
+                        incident_id, rowid, hostname, method, route_label, status_class,
+                        duration_ms, outcome, snapshot_version
                  FROM events
                  WHERE (?1 IS NULL OR rowid < ?1)
                  ORDER BY rowid DESC
@@ -2014,6 +2019,13 @@ async fn list_events_inner(
                     "risk": row.get::<_, Option<f64>>(5)?,
                     "metadata": parse_json_or_raw(metadata),
                     "incident_id": row.get::<_, Option<String>>(7)?,
+                    "hostname": row.get::<_, Option<String>>(9)?,
+                    "method": row.get::<_, Option<String>>(10)?,
+                    "route_label": row.get::<_, Option<String>>(11)?,
+                    "status_class": row.get::<_, Option<i64>>(12)?,
+                    "duration_ms": row.get::<_, Option<i64>>(13)?,
+                    "outcome": row.get::<_, Option<String>>(14)?,
+                    "snapshot_version": row.get::<_, Option<i64>>(15)?,
                 });
                 Ok((rowid, item))
             })?;

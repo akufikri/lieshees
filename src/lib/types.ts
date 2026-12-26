@@ -74,6 +74,13 @@ export interface EventItem {
   risk: number | null;
   metadata: unknown;
   incident_id: string | null;
+  hostname: string | null;
+  method: string | null;
+  route_label: string | null;
+  status_class: number | null;
+  duration_ms: number | null;
+  outcome: string | null;
+  snapshot_version: number | null;
 }
 
 export interface IncidentItem {
@@ -112,8 +119,8 @@ export interface Metrics {
 export interface DailyTraffic {
   date: string;
   events: number;
-  avg_risk: number;
-  max_risk: number;
+  avg_risk: number | null;
+  max_risk: number | null;
 }
 
 export interface ActionCount {

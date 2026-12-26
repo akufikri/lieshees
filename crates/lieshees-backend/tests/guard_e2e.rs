@@ -28,6 +28,9 @@ async fn wait_for_snapshot_version(path: &std::path::Path, version: u64) -> Vali
 async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     let dir = TempDir::new().unwrap();
     let mut config = base_config(dir.path());
+    let telemetry_token_path = dir.path().join("telemetry.token");
+    std::fs::write(&telemetry_token_path, "01234567890123456789012345678901").unwrap();
+    config.telemetry_token_path = Some(telemetry_token_path.clone());
     config.snapshot_ttl_secs = 30;
     config.snapshot_refresh_secs = 1;
     setup_admin(&config).await;
@@ -102,6 +105,8 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
         "snapshot_path": config.snapshot_path,
         "snapshot_poll_ms": 50,
         "shutdown_grace_ms": 2000,
+        "telemetry_url": format!("{base}/internal/telemetry/events"),
+        "telemetry_token_path": telemetry_token_path,
     }))
     .unwrap();
     let guard = lieshees_guard::start(guard_config).await.unwrap();
@@ -111,6 +116,41 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     let (status, body) = raw_http_get(guard_port, "app.example.test").await;
     assert_eq!(status, 200);
     assert_eq!(body, "hello-from-upstream-a");
+    let response = client
+        .get(format!(
+            "http://127.0.0.1:{guard_port}/private-path-marker?query-marker=1"
+        ))
+        .header("host", "app.example.test")
+        .header("x-test-marker", "header-marker")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events: Value = client
+            .get(format!("{base}/api/v1/events"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = events["items"].as_array().unwrap();
+        if items.len() >= 2 && items.iter().all(|event| event["route_label"] == "other") {
+            let text = events.to_string();
+            for marker in ["private-path-marker", "query-marker", "header-marker"] {
+                assert!(!text.contains(marker), "private marker in telemetry");
+            }
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "Guard event not stored"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let (status, _) = raw_http_get(guard_port, "unknown.example.test").await;
     assert_eq!(status, 421);
 
@@ -182,8 +222,34 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     let (status, _) = raw_http_get(guard_port, "unknown.example.test").await;
     assert_eq!(status, 421);
 
-    guard.shutdown().await.unwrap();
     backend.shutdown().await.unwrap();
+    let (status, body) = raw_http_get(guard_port, "app.example.test").await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "hello-from-upstream-b");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let metrics = client
+            .get(format!("http://{}/metrics", guard.status_addr()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if metrics.lines().any(|line| {
+            line.strip_prefix("lieshees_telemetry_unknown_total ")
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|value| value > 0)
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "telemetry outage not reported"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    guard.shutdown().await.unwrap();
     upstream_a_task.abort();
     upstream_b_task.abort();
 }

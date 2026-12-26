@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const V1_SCHEMA: &str = r#"
 CREATE TABLE users (
@@ -169,6 +169,16 @@ ALTER TABLE challenge_sessions ADD COLUMN clearance_expires_at TEXT;
 ALTER TABLE challenge_sessions ADD COLUMN clearance_nonce TEXT;
 "#;
 
+const V3_MIGRATION: &str = r#"
+ALTER TABLE events ADD COLUMN hostname TEXT;
+ALTER TABLE events ADD COLUMN method TEXT;
+ALTER TABLE events ADD COLUMN route_label TEXT;
+ALTER TABLE events ADD COLUMN status_class INTEGER;
+ALTER TABLE events ADD COLUMN duration_ms INTEGER;
+ALTER TABLE events ADD COLUMN outcome TEXT;
+ALTER TABLE events ADD COLUMN snapshot_version INTEGER;
+"#;
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -240,7 +250,14 @@ fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
     if current == 1 {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(V2_MIGRATION)?;
-        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", 2)?;
+        tx.commit()?;
+    }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 2 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V3_MIGRATION)?;
+        tx.pragma_update(None, "user_version", 3)?;
         tx.commit()?;
     }
     Ok(())
@@ -317,6 +334,30 @@ pub fn increment_snapshot_version(conn: &Connection) -> rusqlite::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_v2_events_without_changing_existing_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.sqlite3");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(V1_SCHEMA).unwrap();
+            conn.execute_batch(V2_MIGRATION).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute("INSERT INTO events (id, occurred_at, action, risk, metadata) VALUES ('old', '2026-01-01T00:00:00Z', 'block', 0.5, '{}')", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        db.run_sync(|conn| {
+            let row: (String, f64, Option<String>, Option<i64>) = conn.query_row(
+                "SELECT action, risk, hostname, duration_ms FROM events WHERE id = 'old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            assert_eq!(row, ("block".into(), 0.5, None, None));
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn migrates_v1_challenge_sessions_to_v2_with_bounded_defaults() {

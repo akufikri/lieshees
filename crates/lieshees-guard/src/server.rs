@@ -42,6 +42,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 use crate::config::{ConfigError, GuardConfig, TlsFiles};
+use crate::telemetry::{Event, Sender as TelemetrySender, Telemetry};
 
 type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
 type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
@@ -198,6 +199,7 @@ struct GuardState {
     connections: Arc<Semaphore>,
     counters: Counters,
     replay_cache: ReplayCache,
+    telemetry: Option<Telemetry>,
 }
 
 pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
@@ -217,6 +219,15 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
     let public_addr = public_listener.local_addr()?;
     let status_addr = status_listener.local_addr()?;
     let client = build_http_client()?;
+    let (telemetry, telemetry_sender) = match (&config.telemetry_url, &config.telemetry_token_path)
+    {
+        (Some(url), Some(path)) => {
+            let (telemetry, sender) = crate::telemetry::setup(url, path)
+                .map_err(|e| GuardError::Config(ConfigError::Invalid(e.into())))?;
+            (Some(telemetry), Some(sender))
+        }
+        _ => (None, None),
+    };
 
     let concurrency = Arc::new(Semaphore::new(config.max_concurrent_requests));
     let connections = Arc::new(Semaphore::new(config.max_connections));
@@ -229,6 +240,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         connections,
         counters: Counters::default(),
         replay_cache: ReplayCache::default(),
+        telemetry,
     });
 
     let current = state.snapshot.current();
@@ -248,6 +260,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         state,
         tls_acceptor,
         shutdown_rx,
+        telemetry_sender,
     ));
 
     Ok(RunningGuard {
@@ -328,7 +341,7 @@ fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     }
 }
 
-fn build_http_client() -> Result<HttpClient, GuardError> {
+pub(crate) fn build_http_client() -> Result<HttpClient, GuardError> {
     let connector = HttpsConnectorBuilder::new()
         .with_provider_and_native_roots(ring_provider())
         .map_err(|e| GuardError::Http(format!("load native roots: {e}")))?
@@ -344,6 +357,7 @@ async fn supervise(
     state: Arc<GuardState>,
     tls: Option<TlsAcceptor>,
     shutdown_rx: watch::Receiver<bool>,
+    telemetry_sender: Option<TelemetrySender>,
 ) -> Result<(), GuardError> {
     let mut connections = JoinSet::new();
     let mut background = JoinSet::new();
@@ -353,6 +367,10 @@ async fn supervise(
         shutdown_rx.clone(),
     ));
     background.spawn(watch_snapshot(state.clone(), shutdown_rx.clone()));
+    let (telemetry_shutdown, telemetry_rx) = watch::channel(false);
+    if let Some(sender) = telemetry_sender {
+        background.spawn(sender.run(state.client.clone(), telemetry_rx));
+    }
     let mut shutdown = shutdown_rx;
 
     loop {
@@ -395,6 +413,7 @@ async fn supervise(
     let grace = Duration::from_millis(state.config.shutdown_grace_ms);
     let drained = tokio::time::timeout(grace, async {
         while connections.join_next().await.is_some() {}
+        let _ = telemetry_shutdown.send(true);
         while background.join_next().await.is_some() {}
     })
     .await;
@@ -633,6 +652,7 @@ async fn handle_proxy(
     sni: Option<String>,
     peer: SocketAddr,
 ) -> Response<ProxyBody> {
+    let started = std::time::Instant::now();
     state
         .counters
         .requests_total
@@ -651,15 +671,6 @@ async fn handle_proxy(
     let snapshot = state.snapshot.current();
     if snapshot.is_expired(OffsetDateTime::now_utc()) {
         return error_response(StatusCode::SERVICE_UNAVAILABLE, "Policy unavailable");
-    }
-    if req.method() == Method::CONNECT {
-        return error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
-    }
-    if requests_upgrade(req.headers()) {
-        return error_response(
-            StatusCode::NOT_IMPLEMENTED,
-            "Protocol upgrade is not supported",
-        );
     }
     if connection_tokens(req.headers()).contains(&HOST) {
         return error_response(StatusCode::BAD_REQUEST, "Host is connection-nominated");
@@ -714,10 +725,63 @@ async fn handle_proxy(
         }
     };
 
+    let method = match *req.method() {
+        Method::GET => "GET",
+        Method::HEAD => "HEAD",
+        Method::POST => "POST",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        Method::DELETE => "DELETE",
+        Method::OPTIONS => "OPTIONS",
+        _ => "OTHER",
+    };
+    if req.method() == Method::CONNECT {
+        let response = error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
+        record_telemetry(
+            &state,
+            &host,
+            method,
+            snapshot.version(),
+            started,
+            "rejected",
+            &response,
+        );
+        return response;
+    }
     let path = match canonicalize_request_path(req.uri().path()) {
         Ok(path) => path,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "Invalid request path"),
+        Err(_) => {
+            let response = error_response(StatusCode::BAD_REQUEST, "Invalid request path");
+            record_telemetry(
+                &state,
+                &host,
+                method,
+                snapshot.version(),
+                started,
+                "rejected",
+                &response,
+            );
+            return response;
+        }
     };
+    if requests_upgrade(req.headers()) {
+        let response = error_response(
+            StatusCode::NOT_IMPLEMENTED,
+            "Protocol upgrade is not supported",
+        );
+        if !is_challenge_api_path(&path) && !path.starts_with("/internal/") && path != "/internal" {
+            record_telemetry(
+                &state,
+                &host,
+                method,
+                snapshot.version(),
+                started,
+                "rejected",
+                &response,
+            );
+        }
+        return response;
+    }
     if is_challenge_api_path(&path) {
         state
             .counters
@@ -762,12 +826,12 @@ async fn handle_proxy(
             Ok(Err(ProxyError::BadRequest)) => {
                 error_response(StatusCode::BAD_REQUEST, "Bad request")
             }
-            Ok(Err(ProxyError::Upstream(error))) => {
+            Ok(Err(ProxyError::Upstream(_error))) => {
                 state
                     .counters
                     .challenge_api_errors_total
                     .fetch_add(1, Ordering::Relaxed);
-                warn!(host = %host, error = %error, "challenge backend request failed");
+                warn!(host = %host, "challenge backend request failed");
                 challenge_error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "challenge_unavailable",
@@ -855,7 +919,19 @@ async fn handle_proxy(
                             .counters
                             .challenges_served_total
                             .fetch_add(1, Ordering::Relaxed);
-                        return challenge_page_response(&state, StatusCode::FORBIDDEN);
+                        let response = challenge_page_response(&state, StatusCode::FORBIDDEN);
+                        if !path.starts_with("/internal/") && path != "/internal" {
+                            record_telemetry(
+                                &state,
+                                &host,
+                                method,
+                                snapshot.version(),
+                                started,
+                                "challenge",
+                                &response,
+                            );
+                        }
+                        return response;
                     }
                 }
             }
@@ -863,32 +939,87 @@ async fn handle_proxy(
     }
 
     let timeout = Duration::from_millis(state.config.upstream_timeout_ms);
-    match tokio::time::timeout(timeout, forward_request(req, &upstream, &state, &path)).await {
-        Err(_) => {
-            state
-                .counters
-                .timeouts_total
-                .fetch_add(1, Ordering::Relaxed);
-            error_response(StatusCode::GATEWAY_TIMEOUT, "Upstream timeout")
-        }
-        Ok(Err(ProxyError::BodyTooLarge)) => {
-            state
-                .counters
-                .body_too_large_total
-                .fetch_add(1, Ordering::Relaxed);
-            error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large")
-        }
-        Ok(Err(ProxyError::BadRequest)) => error_response(StatusCode::BAD_REQUEST, "Bad request"),
-        Ok(Err(ProxyError::Upstream(e))) => {
-            state
-                .counters
-                .upstream_errors_total
-                .fetch_add(1, Ordering::Relaxed);
-            warn!(host = %host, error = %e, "upstream request failed");
-            error_response(StatusCode::BAD_GATEWAY, "Bad gateway")
-        }
-        Ok(Ok(response)) => response,
+    let (outcome, response) =
+        match tokio::time::timeout(timeout, forward_request(req, &upstream, &state, &path)).await {
+            Err(_) => {
+                state
+                    .counters
+                    .timeouts_total
+                    .fetch_add(1, Ordering::Relaxed);
+                (
+                    "upstream_error",
+                    error_response(StatusCode::GATEWAY_TIMEOUT, "Upstream timeout"),
+                )
+            }
+            Ok(Err(ProxyError::BodyTooLarge)) => {
+                state
+                    .counters
+                    .body_too_large_total
+                    .fetch_add(1, Ordering::Relaxed);
+                (
+                    "rejected",
+                    error_response(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"),
+                )
+            }
+            Ok(Err(ProxyError::BadRequest)) => (
+                "rejected",
+                error_response(StatusCode::BAD_REQUEST, "Bad request"),
+            ),
+            Ok(Err(ProxyError::Upstream(_e))) => {
+                state
+                    .counters
+                    .upstream_errors_total
+                    .fetch_add(1, Ordering::Relaxed);
+                warn!(host = %host, "upstream request failed");
+                (
+                    "upstream_error",
+                    error_response(StatusCode::BAD_GATEWAY, "Bad gateway"),
+                )
+            }
+            Ok(Ok(response)) => ("upstream", response),
+        };
+    if !path.starts_with("/internal/") && path != "/internal" {
+        record_telemetry(
+            &state,
+            &host,
+            method,
+            snapshot.version(),
+            started,
+            outcome,
+            &response,
+        );
     }
+    response
+}
+
+fn record_telemetry(
+    state: &GuardState,
+    host: &str,
+    method: &'static str,
+    snapshot_version: u64,
+    started: std::time::Instant,
+    outcome: &'static str,
+    response: &Response<ProxyBody>,
+) {
+    let Some(telemetry) = &state.telemetry else {
+        return;
+    };
+    telemetry.metrics.matched.fetch_add(1, Ordering::Relaxed);
+    let Ok(occurred_at) = OffsetDateTime::now_utc().format(&Rfc3339) else {
+        telemetry.metrics.lost.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    telemetry.enqueue(Event {
+        id: uuid::Uuid::new_v4().to_string(),
+        occurred_at,
+        hostname: host.to_owned(),
+        method,
+        route_label: "other",
+        status_class: Some(response.status().as_u16() / 100),
+        duration_ms: Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+        outcome,
+        snapshot_version,
+    });
 }
 
 fn request_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1370,6 +1501,16 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
         c.clearance_rejected_total.load(Ordering::Relaxed),
         c.clearance_replay_rejected_total.load(Ordering::Relaxed),
     );
+    let body = if let Some(telemetry) = &state.telemetry {
+        format!("{body}lieshees_telemetry_matched_total {}\nlieshees_telemetry_queued {}\nlieshees_telemetry_accepted_total {}\nlieshees_telemetry_lost_total {}\nlieshees_telemetry_unknown_total {}\n",
+            telemetry.metrics.matched.load(Ordering::Relaxed),
+            telemetry.queued(),
+            telemetry.metrics.accepted.load(Ordering::Relaxed),
+            telemetry.metrics.lost.load(Ordering::Relaxed),
+            telemetry.metrics.unknown.load(Ordering::Relaxed))
+    } else {
+        format!("{body}lieshees_telemetry_matched_total 0\nlieshees_telemetry_queued 0\nlieshees_telemetry_accepted_total 0\nlieshees_telemetry_lost_total 0\nlieshees_telemetry_unknown_total 0\n")
+    };
     let mut response = Response::new(full_body(Bytes::from(body)));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
