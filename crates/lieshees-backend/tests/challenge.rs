@@ -739,6 +739,17 @@ async fn challenge_parallel_completion_issues_one_clearance_and_expiry_purges() 
     backend.shutdown().await.unwrap();
     let purged = purge_expired_challenge_sessions(&config).unwrap();
     assert!(purged >= 2, "purged {purged}");
+    let expired_abandoned: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(expired_abandoned), 0) FROM challenge_daily_metrics",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        expired_abandoned >= 2,
+        "expired_abandoned={expired_abandoned}"
+    );
     let remaining: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM challenge_sessions WHERE id_hash IN (?1, ?2)",
