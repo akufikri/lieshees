@@ -526,3 +526,13 @@ Bundled third-party assets and dependency license pointers are documented in
 are in [`src/app/fonts/DM-LICENSE`](src/app/fonts/DM-LICENSE) (DM Sans, SIL OFL
 1.1) and [`src/app/fonts/LUCIDE-LICENSE`](src/app/fonts/LUCIDE-LICENSE)
 (Lucide, ISC).
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=akufikri%2Flieshees&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=akufikri/lieshees&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=akufikri/lieshees&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=akufikri/lieshees&type=date&legend=top-left" />
+ </picture>
+</a>
