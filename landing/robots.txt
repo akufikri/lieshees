@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://akufikri.github.io/lieshees/sitemap.xml

@@ -86,3 +86,7 @@ function render(){paint($('sky'),0);wave();paint($('portrait'),1);show(page);doc
 let timer,width=innerWidth
 window.onresize=()=>{if(width!==innerWidth){width=innerWidth;clearTimeout(timer);timer=setTimeout(render,170)}}
 render()
+fetch('https://api.github.com/repos/akufikri/lieshees',{headers:{Accept:'application/vnd.github+json'}})
+ .then(r=>r.ok?r.json():Promise.reject())
+ .then(d=>{$('star-count').textContent=Number(d.stargazers_count).toLocaleString('en-US')})
+ .catch(()=>{})

@@ -1,11 +1,125 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lieshees — Self-hosted web defense</title><meta name="description" content="See how Lieshees Guard routes web requests, records optional local telemetry and applies controls on your infrastructure."><link rel="icon" href="lieshees-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="tailwind.css"><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lieshees — Self-hosted web defense</title>
+<meta name="description" content="See how Lieshees Guard routes web requests, records optional local telemetry and applies controls on your infrastructure.">
+<meta name="author" content="akufikri">
+<meta name="theme-color" content="#191918">
+<meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1,max-video-preview:-1">
+<link rel="canonical" href="https://akufikri.github.io/lieshees/">
+<link rel="icon" href="lieshees-logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://api.github.com" crossorigin>
+<link rel="stylesheet" href="tailwind.css">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Lieshees">
+<meta property="og:title" content="Lieshees — Self-hosted web defense">
+<meta property="og:description" content="See how Lieshees Guard routes web requests, records optional local telemetry and applies controls on your infrastructure.">
+<meta property="og:url" content="https://akufikri.github.io/lieshees/">
+<meta property="og:image" content="https://akufikri.github.io/lieshees/og-image.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Lieshees landing page hero: Guard your web traffic">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Lieshees — Self-hosted web defense">
+<meta name="twitter:description" content="See how Lieshees Guard routes web requests, records optional local telemetry and applies controls on your infrastructure.">
+<meta name="twitter:image" content="https://akufikri.github.io/lieshees/og-image.jpg">
+<meta name="twitter:image:alt" content="Lieshees landing page hero: Guard your web traffic">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://akufikri.github.io/lieshees/#website",
+      "url": "https://akufikri.github.io/lieshees/",
+      "name": "Lieshees",
+      "description": "Self-hosted web defense and deception gateway for websites and APIs.",
+      "inLanguage": "en"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://akufikri.github.io/lieshees/#software",
+      "name": "Lieshees",
+      "url": "https://akufikri.github.io/lieshees/",
+      "description": "Self-hosted web defense gateway that routes traffic, records optional local telemetry, and applies domain policies before requests reach your application.",
+      "applicationCategory": "SecurityApplication",
+      "softwareVersion": "0.2.0",
+      "license": "https://github.com/akufikri/lieshees/blob/main/LICENSE",
+      "codeRepository": "https://github.com/akufikri/lieshees",
+      "sameAs": [
+        "https://github.com/akufikri/lieshees"
+      ],
+      "author": {
+        "@type": "Person",
+        "name": "akufikri",
+        "url": "https://github.com/akufikri"
+      },
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Host-based reverse proxy routing through Guard",
+        "Optional local request telemetry stored in SQLite",
+        "Policy snapshots with observe and visitor challenge modes",
+        "Server-authoritative visitor challenge with signed clearance"
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://akufikri.github.io/lieshees/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "What is Lieshees?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Lieshees is a self-hosted web defense gateway that routes traffic, records optional local telemetry, and applies domain policies before requests reach your application."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does Lieshees send telemetry to the cloud?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Telemetry is optional and stored locally in SQLite when enabled. Request bodies, cookies, and IP addresses are not included in stored records."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How does Lieshees handle visitor challenges?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Guard can issue a server-authoritative maze challenge and set a short-lived signed clearance cookie. Your application still checks user permissions."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is Lieshees production-ready?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Core routing, DNS verification, policy publishing, local telemetry, and visitor challenges are implemented. Traffic throttling, production decoy routing, backup automation, and several dashboard surfaces are not implemented yet."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
 <body id="top">
 <header class="relative overflow-hidden flex flex-col justify-between">
 <canvas id="sky" aria-hidden="true"></canvas>
 <nav class="relative flex items-center justify-between"><a class="brand flex items-center gap-2" href="#top"><img class="logo" src="lieshees-logo.svg" width="32" height="32" alt="">Lieshees</a>
-<div id="links" class="flex gap-8"><a href="#about">Overview</a><a href="#guard">Guard</a><a href="#flow">Request flow</a><a href="#docs">Docs</a></div>
-<div class="flex items-center gap-4"><button id="menu" aria-expanded="false" aria-controls="links">Menu</button><a class="paper" href="https://github.com/akufikri/lieshees">GitHub ↗</a></div></nav>
+<div id="links" class="flex gap-8"><a href="#about">Overview</a><a href="#guard">Guard</a><a href="#flow">Request flow</a><a href="#faq">FAQ</a><a href="#docs">Docs</a></div>
+<div class="flex items-center gap-4"><button id="menu" aria-expanded="false" aria-controls="links">Menu</button><a class="paper stars" href="https://github.com/akufikri/lieshees/stargazers" aria-label="GitHub stars"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 .25l2.47 5.01 5.53.8-4 3.9.94 5.5L8 12.86 3.06 15.46 4 9.96l-4-3.9 5.53-.8z"/></svg><span id="star-count"></span></a><a class="paper" href="https://github.com/akufikri/lieshees">GitHub ↗</a></div></nav>
 <div class="meta flex justify-between"><p>Self-hosted web defense<br>for websites and APIs</p><p class="text-right">Rust / SQLite<br>Local telemetry</p></div>
 <div class="relative endrow flex items-end justify-between"><h1>Guard your<br>web traffic</h1><div class="cta"><a class="paper" href="https://github.com/akufikri/lieshees#quick-start">Get started <span>↗</span></a></div></div>
 </header>
@@ -19,6 +133,12 @@
 <article><span>02</span><h3>Local telemetry</h3><p>Turn on local records to review timing, outcomes and policy versions. Request bodies, cookies and IP addresses stay out of these records.</p></article></div></section>
 <section id="flow" class="pad"><div class="flex items-center justify-between"><h2>Request flow</h2><div class="flex gap-3 items-center"><button id="prev" aria-label="Previous example">←</button><button id="next" aria-label="Next example">→</button></div></div>
 <div class="show grid gap-8 md:grid-cols-3"><div class="flex flex-col items-start" aria-live="polite"><small id="count"></small><h3 id="scene"></h3><p id="detail"></p><a class="paper" id="read">Read the docs ↗</a></div><canvas id="land" class="md:col-span-2" aria-hidden="true"></canvas></div></section>
+<section id="faq" class="pad"><h2>FAQ</h2><div class="faq">
+<article><h3>What is Lieshees?</h3><p>Lieshees is a self-hosted web defense gateway that routes traffic, records optional local telemetry, and applies domain policies before requests reach your application.</p></article>
+<article><h3>Does Lieshees send telemetry to the cloud?</h3><p>No. Telemetry is optional and stored locally in SQLite when enabled. Request bodies, cookies, and IP addresses are not included in stored records.</p></article>
+<article><h3>How does Lieshees handle visitor challenges?</h3><p>Guard can issue a server-authoritative maze challenge and set a short-lived signed clearance cookie. Your application still checks user permissions.</p></article>
+<article><h3>Is Lieshees production-ready?</h3><p>Core routing, DNS verification, policy publishing, local telemetry, and visitor challenges are implemented. Traffic throttling, production decoy routing, backup automation, and several dashboard surfaces are not implemented yet.</p></article>
+</div></section>
 <section class="pad" id="docs"><h2>Field guide</h2><div class="grid grid-cols-2 md:grid-cols-4 gap-3">
 <a href="#quick-start"><canvas></canvas>Quick start ↗<p>Run Lieshees locally.</p></a>
 <a href="#architecture"><canvas></canvas>Architecture ↗<p>Trace the path through Guard.</p></a>
