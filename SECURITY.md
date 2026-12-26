@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x` (including `v0.1.0` and current `main`) | :white_check_mark: |
+| `0.2.x` (including `v0.2.0` and current `main`) | :white_check_mark: |
 | Older or untagged snapshots | :x: |
 
 Security fixes are applied to the current supported line; older snapshots may

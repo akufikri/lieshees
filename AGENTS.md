@@ -270,8 +270,8 @@ Contributor expectations beyond agent-specific setup live in
 - Keep changes scoped; use conventional commit subjects (e.g.
   `feat: ...`, `fix: ...`, `docs: ...`); do not move/delete release tags unless
   explicitly asked.
-- Current version is `0.1.0` (`Cargo.toml`, `package.json`, `CHANGELOG.md`,
-  GitHub release `v0.1.0`). Software is `AGPL-3.0-or-later`, documentation is
+- Current version is `0.2.0` (`Cargo.toml`, `package.json`, `CHANGELOG.md`,
+  GitHub release `v0.2.0`). Software is `AGPL-3.0-or-later`, documentation is
   `CC-BY-SA-4.0`; full details are in `LICENSING.md`, `LICENSE` and
   `LICENSES/CC-BY-SA-4.0.txt`. Bundled DM Sans (OFL 1.1) and Lucide (ISC)
   notices live in `THIRD_PARTY_NOTICES.md` and `src/app/fonts/`.
