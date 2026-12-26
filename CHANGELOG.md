@@ -6,6 +6,10 @@ All notable changes to Lieshees are documented here.
 
 ### Fixed
 
+- Make route scopes ending in `/*` match both the bare prefix and its subtree
+  (`/protected/*` covers `/protected`, `/protected/`, and `/protected/...`),
+  closing the bare-prefix challenge bypass and documenting the wildcard
+  contract (#40).
 - Canonicalize Guard and challenge API request paths before case-insensitive
   challenge scope matching, static/API exemptions, clearance verification and
   upstream forwarding, closing unauthenticated scope bypasses via `.`/`..`

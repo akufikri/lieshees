@@ -196,7 +196,7 @@ async fn challenge_issue_move_completion_and_clearance_contract() {
         "/protected/*"
     );
 
-    let issued = issue(&client, &base, None, "/protected/page").await;
+    let issued = issue(&client, &base, None, "/protected").await;
     assert_eq!(issued.status(), 201);
     let raw_cookie = set_cookie_header(&issued).expect("binding cookie");
     assert!(
