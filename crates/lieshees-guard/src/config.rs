@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use http::HeaderValue;
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -40,6 +41,21 @@ pub struct GuardConfig {
     pub telemetry_token_path: Option<PathBuf>,
     #[serde(default)]
     pub telemetry_spool_path: Option<PathBuf>,
+    #[serde(default)]
+    pub security_headers: SecurityHeadersConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecurityHeadersConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hsts_max_age_secs: u64,
+    #[serde(default)]
+    pub hsts_include_subdomains: bool,
+    #[serde(default)]
+    pub permissions_policy: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -203,6 +219,30 @@ impl GuardConfig {
                 ));
             }
         }
+        if self.security_headers.hsts_max_age_secs > 63_072_000 {
+            return Err(ConfigError::Invalid(
+                "security_headers.hsts_max_age_secs must be between 0 and 63072000".into(),
+            ));
+        }
+        if self.security_headers.hsts_include_subdomains
+            && self.security_headers.hsts_max_age_secs == 0
+        {
+            return Err(ConfigError::Invalid(
+                "security_headers.hsts_include_subdomains requires hsts_max_age_secs > 0".into(),
+            ));
+        }
+        if let Some(policy) = &self.security_headers.permissions_policy {
+            if policy.is_empty() || policy.len() > 512 {
+                return Err(ConfigError::Invalid(
+                    "security_headers.permissions_policy must be 1..=512 characters".into(),
+                ));
+            }
+            HeaderValue::from_str(policy).map_err(|_| {
+                ConfigError::Invalid(
+                    "security_headers.permissions_policy must be a valid header value".into(),
+                )
+            })?;
+        }
         if let Some(tls) = &self.tls {
             if tls.cert_path.as_os_str().is_empty() || tls.key_path.as_os_str().is_empty() {
                 return Err(ConfigError::Invalid(
@@ -238,12 +278,37 @@ mod tests {
             telemetry_url: None,
             telemetry_token_path: None,
             telemetry_spool_path: None,
+            security_headers: SecurityHeadersConfig::default(),
         }
     }
 
     #[test]
     fn accepts_defaults() {
         valid_config().validate().unwrap();
+    }
+
+    #[test]
+    fn validates_security_header_bounds() {
+        let mut c = valid_config();
+        c.security_headers = SecurityHeadersConfig {
+            enabled: true,
+            hsts_max_age_secs: 31_536_000,
+            hsts_include_subdomains: true,
+            permissions_policy: Some("camera=(), microphone=()".into()),
+        };
+        c.validate().unwrap();
+
+        c.security_headers.hsts_max_age_secs = 63_072_001;
+        assert!(c.validate().is_err());
+
+        c.security_headers.hsts_max_age_secs = 0;
+        assert!(c.validate().is_err());
+
+        c.security_headers.hsts_include_subdomains = false;
+        c.security_headers.permissions_policy = Some("bad\nvalue".into());
+        assert!(c.validate().is_err());
+        c.security_headers.permissions_policy = Some(String::new());
+        assert!(c.validate().is_err());
     }
 
     #[test]

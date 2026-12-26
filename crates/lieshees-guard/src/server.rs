@@ -41,7 +41,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-use crate::config::{ConfigError, GuardConfig, TlsFiles};
+use crate::config::{ConfigError, GuardConfig, SecurityHeadersConfig, TlsFiles};
 use crate::telemetry::{Event, Sender as TelemetrySender, Telemetry};
 
 type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -1118,6 +1118,53 @@ fn challenge_error(
     response
 }
 
+fn baseline_security_headers(
+    tls: bool,
+    config: &SecurityHeadersConfig,
+) -> Vec<(HeaderName, HeaderValue)> {
+    if !config.enabled {
+        return Vec::new();
+    }
+    let mut headers = vec![
+        (
+            HeaderName::from_static("x-content-type-options"),
+            HeaderValue::from_static("nosniff"),
+        ),
+        (
+            HeaderName::from_static("referrer-policy"),
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ),
+    ];
+    if let Some(policy) = &config.permissions_policy {
+        if let Ok(value) = HeaderValue::from_str(policy) {
+            headers.push((HeaderName::from_static("permissions-policy"), value));
+        }
+    }
+    if tls && config.hsts_max_age_secs > 0 {
+        let value = if config.hsts_include_subdomains {
+            format!("max-age={}; includeSubDomains", config.hsts_max_age_secs)
+        } else {
+            format!("max-age={}", config.hsts_max_age_secs)
+        };
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.push((HeaderName::from_static("strict-transport-security"), value));
+        }
+    }
+    headers
+}
+
+fn apply_baseline_security_headers(
+    headers: &mut HeaderMap,
+    tls: bool,
+    config: &SecurityHeadersConfig,
+) {
+    for (name, value) in baseline_security_headers(tls, config) {
+        if !headers.contains_key(&name) {
+            headers.insert(name, value);
+        }
+    }
+}
+
 fn challenge_page_response(state: &GuardState, status: StatusCode) -> Response<ProxyBody> {
     let ancestors = state.config.challenge_frame_ancestors.join(",");
     let html =
@@ -1157,10 +1204,18 @@ fn challenge_page_response(state: &GuardState, status: StatusCode) -> Response<P
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
     if state.config.tls.is_some() {
-        headers.insert(
-            "strict-transport-security",
-            HeaderValue::from_static("max-age=15552000"),
-        );
+        let hsts = if state.config.security_headers.enabled
+            && state.config.security_headers.hsts_max_age_secs > 0
+        {
+            baseline_security_headers(true, &state.config.security_headers)
+                .into_iter()
+                .find(|(name, _)| name.as_str() == "strict-transport-security")
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| HeaderValue::from_static("max-age=15552000"))
+        } else {
+            HeaderValue::from_static("max-age=15552000")
+        };
+        headers.insert("strict-transport-security", hsts);
     }
     headers.insert(
         CONTENT_LENGTH,
@@ -1264,6 +1319,11 @@ async fn forward_challenge_api(
     let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
     *response.status_mut() = rparts.status;
     *response.version_mut() = Version::HTTP_11;
+    apply_baseline_security_headers(
+        &mut resp_headers,
+        state.config.tls.is_some(),
+        &state.config.security_headers,
+    );
     *response.headers_mut() = resp_headers;
     Ok(response)
 }
@@ -1354,6 +1414,11 @@ async fn forward_request(
     let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
     *response.status_mut() = rparts.status;
     *response.version_mut() = Version::HTTP_11;
+    apply_baseline_security_headers(
+        &mut resp_headers,
+        state.config.tls.is_some(),
+        &state.config.security_headers,
+    );
     *response.headers_mut() = resp_headers;
     Ok(response)
 }
@@ -1596,6 +1661,51 @@ fn full_body(bytes: Bytes) -> ProxyBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baseline_security_headers_preserve_upstream_and_gate_hsts_on_tls() {
+        let config = SecurityHeadersConfig {
+            enabled: true,
+            hsts_max_age_secs: 31_536_000,
+            hsts_include_subdomains: true,
+            permissions_policy: Some("camera=(), microphone=()".into()),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-content-type-options",
+            HeaderValue::from_static("application-value"),
+        );
+        headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+        apply_baseline_security_headers(&mut headers, false, &config);
+        assert_eq!(
+            headers.get("x-content-type-options").unwrap(),
+            "application-value"
+        );
+        assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
+        assert_eq!(
+            headers.get("permissions-policy").unwrap(),
+            "camera=(), microphone=()"
+        );
+        assert!(!headers.contains_key("strict-transport-security"));
+        assert_eq!(headers.get_all("x-content-type-options").iter().count(), 1);
+
+        apply_baseline_security_headers(&mut headers, true, &config);
+        assert_eq!(
+            headers.get("strict-transport-security").unwrap(),
+            "max-age=31536000; includeSubDomains"
+        );
+        assert_eq!(
+            headers.get_all("strict-transport-security").iter().count(),
+            1
+        );
+    }
+
+    #[test]
+    fn baseline_security_headers_are_disabled_by_default() {
+        let mut headers = HeaderMap::new();
+        apply_baseline_security_headers(&mut headers, true, &SecurityHeadersConfig::default());
+        assert!(headers.is_empty());
+    }
 
     #[tokio::test]
     async fn connection_timeout_still_drains_telemetry_after_abort() {
