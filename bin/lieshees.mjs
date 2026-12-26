@@ -23,6 +23,7 @@ const GUARD_STATUS_PORT = String(
 const ADMIN_USERNAME = process.env.LIESHEES_ADMIN_USERNAME || "admin";
 const PROFILE = process.env.LIESHEES_PROFILE === "release" ? "release" : "debug";
 const OPEN_BROWSER = process.env.LIESHEES_OPEN === "1";
+const TELEMETRY_ENABLED = process.env.LIESHEES_TELEMETRY === "1";
 const BIN_DIR = path.join(ROOT, "target", PROFILE);
 const EXE = IS_WIN ? ".exe" : "";
 const BACKEND_BIN = path.join(BIN_DIR, `lieshees-backend${EXE}`);
@@ -34,6 +35,7 @@ const GUARD_CONFIG = path.join(RUNTIME_DIR, "guard.json");
 const DB = path.join(RUNTIME_DIR, "lieshees.sqlite3");
 const SNAPSHOT = path.join(RUNTIME_DIR, "snapshot.json");
 const MASTER_KEY = path.join(RUNTIME_DIR, "master.key");
+const TELEMETRY_TOKEN = path.join(RUNTIME_DIR, "telemetry.token");
 const ADMIN_FILE = path.join(RUNTIME_DIR, "admin-bootstrap.txt");
 const BACKEND_PID = path.join(RUNTIME_DIR, "backend.pid");
 const DEV_PID = path.join(RUNTIME_DIR, "dev.pid");
@@ -66,6 +68,7 @@ Environment:
   LIESHEES_ADMIN_PASSWORD      First-run admin password (default: random)
   LIESHEES_PROFILE             debug (default) or release
   LIESHEES_OPEN=1              Open the dashboard URL in the browser (start/dev)
+  LIESHEES_TELEMETRY=1         Enable local Guard request telemetry (start and guard)
 `;
 
 function die(message) {
@@ -227,6 +230,7 @@ function configObject() {
     challenge_issue_per_ip: 30,
     challenge_issue_window_secs: 60,
     challenge_cleanup_interval_secs: 60,
+    ...(TELEMETRY_ENABLED && { telemetry_token_path: TELEMETRY_TOKEN }),
     challenge_exemptions: {
       extensions: [
         "css",
@@ -270,6 +274,10 @@ function guardConfigObject() {
     shutdown_grace_ms: 10000,
     challenge_backend_url: `http://127.0.0.1:${BACKEND_PORT}`,
     challenge_frame_ancestors: [],
+    ...(TELEMETRY_ENABLED && {
+      telemetry_url: `http://127.0.0.1:${BACKEND_PORT}/internal/telemetry/events`,
+      telemetry_token_path: TELEMETRY_TOKEN,
+    }),
   };
 }
 
@@ -286,6 +294,12 @@ function initRuntime() {
     fs.writeFileSync(MASTER_KEY, crypto.randomBytes(32));
   }
   chmodSafe(MASTER_KEY, 0o600);
+  if (TELEMETRY_ENABLED && !fs.existsSync(TELEMETRY_TOKEN)) {
+    fs.writeFileSync(TELEMETRY_TOKEN, crypto.randomBytes(32).toString("hex"), {
+      mode: 0o600,
+      flag: "wx",
+    });
+  }
   writeJson(CONFIG, configObject());
 }
 
@@ -407,6 +421,9 @@ async function startGuard() {
   if (pidAlive(GUARD_PID)) {
     log(`Guard already running (pid ${readPid(GUARD_PID)}).`);
     return;
+  }
+  if (TELEMETRY_ENABLED && !fs.existsSync(TELEMETRY_TOKEN)) {
+    die("Telemetry token missing. Start the backend with LIESHEES_TELEMETRY=1 first.");
   }
   writeJson(GUARD_CONFIG, guardConfigObject());
   fs.rmSync(GUARD_PID, { force: true });

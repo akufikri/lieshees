@@ -114,6 +114,30 @@ with environment variables:
 | `LIESHEES_ADMIN_PASSWORD` | random | First-run admin password (minimum 12 characters) |
 | `LIESHEES_PROFILE` | `debug` | Use `release` to build/use release binaries |
 | `LIESHEES_OPEN` | `0` | Set to `1` to open the dashboard URL after start/dev |
+| `LIESHEES_TELEMETRY` | `0` | Set to `1` for local Guard request telemetry; use for both backend and Guard |
+
+## Request telemetry
+
+Telemetry is opt-in. Restart existing processes and set `LIESHEES_TELEMETRY=1`
+for both `pnpm start` and `pnpm guard`. The launcher creates a separate
+`telemetry.token` in the runtime directory; keep it private. The receiver
+requires a loopback backend bind and a dedicated token, not an admin session.
+
+Guard sends bounded, in-memory batches without waiting on storage. Events
+include verified host, method, UTC time, status class, duration, outcome and
+snapshot version. Route labels currently use `other`; request paths, queries,
+headers, cookies, bodies, IP addresses and identities are not recorded.
+Unknown hosts are counted in aggregate. Challenge API and internal paths are
+excluded. Some requests rejected before host and authority validation are
+excluded too.
+
+Guard's status `/metrics` exposes `lieshees_telemetry_matched_total`,
+`lieshees_telemetry_queued`, `lieshees_telemetry_accepted_total`,
+`lieshees_telemetry_lost_total`, and `lieshees_telemetry_unknown_total`.
+Accepted includes retries acknowledged by the backend; unknown indicates
+delivery could not be confirmed. Counters reset on Guard restart, and queued
+events can be lost when the process stops. These counters do not establish
+complete historical coverage.
 
 ## Requirements
 
@@ -441,8 +465,8 @@ read-only Events, Incidents, Audit, Traffic, rate-limit, decoy, storage,
 security and settings views; backend health endpoints and Guard metrics;
 summary alias for metrics; the Node installer CLI.
 
-**Not implemented yet:** Guard traffic throttling, request telemetry ingestion,
-decoy routing, backup automation, master-key rotation, PostgreSQL, post-quantum
+**Not implemented yet:** Guard traffic throttling, decoy routing, backup
+automation, master-key rotation, PostgreSQL, post-quantum
 cryptography, ML/behavioral risk scoring, third-party attestation adapters, and
 a shared cross-instance strict one-shot clearance replay store. Challenge
 issuance cleanup is implemented for expired rows; other retention cleanups

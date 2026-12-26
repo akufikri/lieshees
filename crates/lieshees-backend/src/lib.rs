@@ -11,6 +11,7 @@ mod error;
 mod policy;
 mod rate_limit;
 mod snapshot;
+mod telemetry;
 mod timeutil;
 mod views;
 
@@ -95,6 +96,11 @@ pub async fn start_with_resolver(
         .validate()
         .map_err(|e| BackendError::Config(e.to_string()))?;
     let master_key = load_master_key(&config.master_key_path)?;
+    let telemetry_token_hash = config
+        .telemetry_token_path
+        .as_deref()
+        .map(telemetry::load_token_hash)
+        .transpose()?;
     let db = Arc::new(db::Db::open(&config.db_path)?);
     let initial_snapshot_at = db.run_sync(|conn| Ok(db::get_state(conn, "last_snapshot_at")?))?;
     let snapshot_state = Arc::new(snapshot::SnapshotState::new(initial_snapshot_at));
@@ -116,6 +122,7 @@ pub async fn start_with_resolver(
         limiter,
         challenge_limits,
         snapshot_state: Arc::clone(&snapshot_state),
+        telemetry_token_hash,
     });
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);

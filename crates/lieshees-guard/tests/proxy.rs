@@ -124,6 +124,8 @@ fn config(snapshot_path: PathBuf, tls: Option<TlsFiles>) -> GuardConfig {
         shutdown_grace_ms: 1_000,
         challenge_backend_url: None,
         challenge_frame_ancestors: Vec::new(),
+        telemetry_url: None,
+        telemetry_token_path: None,
     }
 }
 

@@ -12,6 +12,8 @@ pub struct BackendConfig {
     pub db_path: PathBuf,
     pub snapshot_path: PathBuf,
     pub master_key_path: PathBuf,
+    #[serde(default)]
+    pub telemetry_token_path: Option<PathBuf>,
     #[serde(default = "default_master_key_id")]
     pub master_key_id: String,
     #[serde(default = "default_snapshot_ttl_secs")]
@@ -157,6 +159,11 @@ impl BackendConfig {
         if !(ip.is_loopback() || is_private) {
             return Err(ConfigError::Invalid(
                 "bind must be a loopback or private address".into(),
+            ));
+        }
+        if self.telemetry_token_path.is_some() && !ip.is_loopback() {
+            return Err(ConfigError::Invalid(
+                "telemetry requires a loopback bind".into(),
             ));
         }
         if self.db_path.as_os_str().is_empty()

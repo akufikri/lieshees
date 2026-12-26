@@ -72,6 +72,7 @@ pub fn base_config(dir: &Path) -> BackendConfig {
         db_path: dir.join("backend.sqlite3"),
         snapshot_path: dir.join("snapshot.json"),
         master_key_path: dir.join("master.key"),
+        telemetry_token_path: None,
         master_key_id: "k1".into(),
         snapshot_ttl_secs: 600,
         snapshot_refresh_secs: 60,

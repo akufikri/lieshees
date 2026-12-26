@@ -51,6 +51,7 @@ test("start, status, and stop work against an isolated runtime", async () => {
     LIESHEES_PORT: String(port),
     LIESHEES_ADMIN_USERNAME: "admin",
     LIESHEES_ADMIN_PASSWORD: "test-admin-password-123",
+    LIESHEES_TELEMETRY: "1",
   };
   try {
     const started = runCli(["start"], env);
@@ -59,7 +60,11 @@ test("start, status, and stop work against an isolated runtime", async () => {
     assert.ok(fs.existsSync(path.join(runtime, "master.key")));
     assert.ok(fs.existsSync(path.join(runtime, "admin-bootstrap.txt")));
     assert.ok(fs.existsSync(path.join(runtime, "backend.pid")));
+    const tokenPath = path.join(runtime, "telemetry.token");
+    assert.match(fs.readFileSync(tokenPath, "utf8"), /^[a-f0-9]{64}$/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(runtime, "config.json"), "utf8")).telemetry_token_path, tokenPath);
     if (process.platform !== "win32") {
+      assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
       assert.equal(fs.statSync(path.join(runtime, "master.key")).mode & 0o777, 0o600);
       assert.equal(
         fs.statSync(path.join(runtime, "admin-bootstrap.txt")).mode & 0o777,
