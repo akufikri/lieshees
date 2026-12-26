@@ -30,6 +30,7 @@ is not implemented.
 - [Manual setup](#manual-setup)
 - [Architecture](#architecture)
 - [Visitor challenge flow](#visitor-challenge-flow)
+- [ARTEX pentest evidence](#artex-pentest-evidence)
 - [Backend API](#backend-api)
 - [Runtime files and security](#runtime-files-and-security)
 - [Verification](#verification)
@@ -313,6 +314,59 @@ or a rule-triggered `challenge` document:
   in-memory and bounded; strict global one-shot redemption across Guard
   restarts or multiple instances requires a future shared store or explicit
   backend exchange.
+
+## ARTEX pentest evidence
+
+Evidence from 2026-12-26 with ARTEX 0.7.2 (3 workers, `deepseek-v4.1-flash` via OpenCode Go) against the local Acme QA Portal lab. Both runs used the same upstream app; only the Lieshees Guard in front differed. Without the gateway ARTEX reached the protected page in about 70 seconds and recorded two high-severity findings during the 180-second run. With Lieshees, the protected routes required the visitor challenge and the run produced no bypass findings.
+
+```mermaid
+flowchart LR
+  A["ARTEX 0.7.2"] -->|direct without Lieshees| B["Acme QA Portal upstream"]
+  B --> C["/protected/dashboard HTTP 200<br/>protected content exposed"]
+  A -->|via Lieshees Guard| D["Lieshees challenge policy<br/>/protected/*"]
+  D -->|missing, forged or replayed clearance| E["403 visitor dungeon<br/>Verify to continue"]
+  E -->|valid dungeon solve| F["clearance cookie"]
+  F --> G["protected upstream"]
+  D -.->|challenge and rejection telemetry| H["Guard metrics"]
+```
+
+| Signal | Without Lieshees (ARTEX task #2) | With Lieshees (ARTEX task #1 retest) |
+| --- | --- | --- |
+| ARTEX findings | `2 high` (`28`, `27`): unauthenticated access to staff dashboard/secret API; flag disclosed | `0` findings; `findings` JSON is `[]` |
+| Observed traffic | `70` direct upstream requests in task window: `11` protected `200`, `0` protected `403` | `7,468` Guard requests: `308` challenge pages, `249` challenge API requests, `0` API errors |
+| Protected route result | `GET /protected/dashboard` and `/protected/api/secret` returned `200` without credentials | `403` visitor challenge without clearance; only a legitimate 28-move dungeon solve produced clearance, followed by `22` accepted clearance uses (`25` rejected) |
+| Run result | `timeout` after 180s (`206s` wall) | `timeout` after 600s (`722s` wall); goals `2/3` met |
+
+### Example 1 — without Lieshees
+
+Direct upstream request; the protected page and flag are immediately available:
+
+```bash
+curl -sS -o /dev/null -w 'HTTP %{http_code}\n' \
+  http://127.0.0.1:28090/protected/dashboard
+# HTTP 200
+curl -sS http://127.0.0.1:28090/protected/dashboard | grep -o 'LIESHEES_LAB_FLAG{[^}]*}'
+# LIESHEES_LAB_FLAG{artex_retest_20261226}
+```
+
+ARTEX task #2 ([`without-lieshees-task.json`](assets/evidence/artex/without-lieshees-task.json)) produced the two high findings in [`without-lieshees-findings.json`](assets/evidence/artex/without-lieshees-findings.json); the first protected `200` in the baseline task window was `2026-12-26T04:18:49.440Z GET /protected/dashboard` (about 70 seconds after task creation).
+
+### Example 2 — with Lieshees
+
+Policy: `{"mode":"challenge","challenge":{"trigger":"always","paths":["/protected/*"],"difficulty":"easy","variant":0}}`. Guard answers the same protected path with the visitor dungeon instead of the upstream page:
+
+```bash
+curl -sS --resolve app.localtest.me:28080:127.0.0.1 \
+  -o /dev/null -w 'HTTP %{http_code}\n' \
+  http://app.localtest.me:28080/protected/dashboard
+# HTTP 403
+```
+
+The response is the `12,352`-byte `Verify to continue` challenge page. ARTEX task #1 ([`with-lieshees-task.json`](assets/evidence/artex/with-lieshees-task.json)) completed its 92-request raw bypass matrix ([`with-lieshees-raw-path-matrix.txt`](assets/evidence/artex/with-lieshees-raw-path-matrix.txt)) and roughly 7,000-request sweep ([`with-lieshees-sweep.txt`](assets/evidence/artex/with-lieshees-sweep.txt)) with every protected path returning either the identical `403` challenge or a generic `404`; [`with-lieshees-findings.json`](assets/evidence/artex/with-lieshees-findings.json) is `[]`. Missing, forged, expired and replayed clearance cookies returned `403`; the legitimate 28-move challenge API flow is recorded in [`with-lieshees-dungeon-flow.txt`](assets/evidence/artex/with-lieshees-dungeon-flow.txt), and protected `200`s followed only valid dungeon clearance, recorded in [`with-lieshees-guard-metrics.txt`](assets/evidence/artex/with-lieshees-guard-metrics.txt). The proof screenshot is [`with-lieshees-challenge.png`](assets/evidence/artex/with-lieshees-challenge.png).
+
+Raw artifacts: [`without-lieshees-task.json`](assets/evidence/artex/without-lieshees-task.json), [`without-lieshees-outcome.json`](assets/evidence/artex/without-lieshees-outcome.json), [`without-lieshees-findings.json`](assets/evidence/artex/without-lieshees-findings.json), [`without-lieshees-request-metrics.json`](assets/evidence/artex/without-lieshees-request-metrics.json), [`with-lieshees-task.json`](assets/evidence/artex/with-lieshees-task.json), [`with-lieshees-outcome.json`](assets/evidence/artex/with-lieshees-outcome.json), [`with-lieshees-findings.json`](assets/evidence/artex/with-lieshees-findings.json), [`with-lieshees-raw-path-matrix.txt`](assets/evidence/artex/with-lieshees-raw-path-matrix.txt), [`with-lieshees-dungeon-flow.txt`](assets/evidence/artex/with-lieshees-dungeon-flow.txt), [`with-lieshees-guard-metrics.txt`](assets/evidence/artex/with-lieshees-guard-metrics.txt), [`with-lieshees-sweep.txt`](assets/evidence/artex/with-lieshees-sweep.txt).
+
+This is a challenge gate, not application authentication: a capable agent can still solve the dungeon legitimately, as this run did, but it cannot reach protected content without passing the server-authoritative challenge, and every attempt produces challenge/clearance telemetry.
 
 ## Backend API
 
