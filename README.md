@@ -409,6 +409,16 @@ or a rule-triggered `challenge` document:
   embedding is preferred. Cross-site third-party cookie blocking or
   partitioned storage is a deployment limitation; test it on the target
   browser before relying on cross-site iframes.
+- **Outcome metrics:** `GET /api/v1/challenge/metrics` also returns an
+  `outcomes` summary for the last 7 UTC days: issued, completed,
+  expired/abandoned, superseded, invalid attempts, fallback sessions,
+  completion rate and daily buckets. Aggregates are stored by UTC day and
+  survive session expiry cleanup. `metrics_since` and `coverage` mark history
+  before the aggregate schema as unknown rather than zero. Fallback usage is
+  client-reported. These metrics are aggregate signals and never prove that a
+  visitor is human or that a request was malicious. Repeatable fixture
+  instructions are in
+  [`evaluation/challenge/README.md`](evaluation/challenge/README.md).
 - **Honest limits:** risk scoring is bounded static request traits only (no
   ML, behavioral time-series or vendor attestation). The Guard replay cache is
   in-memory and bounded; strict global one-shot redemption across Guard

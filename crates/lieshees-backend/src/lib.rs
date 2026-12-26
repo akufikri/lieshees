@@ -71,13 +71,7 @@ impl RunningBackend {
 /// performs this on a bounded interval.
 pub fn purge_expired_challenge_sessions(config: &BackendConfig) -> Result<usize, BackendError> {
     let db = db::Db::open(&config.db_path)?;
-    db.run_sync(|conn| {
-        let now = timeutil::format_ts(timeutil::now_utc());
-        Ok(conn.execute(
-            "DELETE FROM challenge_sessions WHERE expires_at <= ?1",
-            [now],
-        )?)
-    })
+    db.run_sync(|conn| challenge::purge_expired_conn(conn))
 }
 
 pub async fn start(config: BackendConfig) -> Result<RunningBackend, BackendError> {

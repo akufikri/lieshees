@@ -171,10 +171,22 @@ async fn send_move(
     seq: u64,
     direction: Direction,
 ) -> reqwest::Response {
+    send_move_with_fallback(client, base, id, cookie, seq, direction, false).await
+}
+
+async fn send_move_with_fallback(
+    client: &reqwest::Client,
+    base: &str,
+    id: &str,
+    cookie: &str,
+    seq: u64,
+    direction: Direction,
+    fallback: bool,
+) -> reqwest::Response {
     client
         .post(format!("{base}/api/v1/challenge/sessions/{id}/moves"))
         .header("cookie", cookie)
-        .json(&json!({"seq": seq, "direction": direction}))
+        .json(&json!({"seq": seq, "direction": direction, "fallback": fallback}))
         .send()
         .await
         .unwrap()
@@ -186,6 +198,18 @@ async fn challenge_issue_move_completion_and_clearance_contract() {
     let (backend, config, base, bearer) =
         setup_challenge(&dir, |cfg| cfg.secure_cookies = false, 7).await;
     let client = client();
+
+    let initial_metrics = client
+        .get(format!("{base}/api/v1/challenge/metrics"))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(initial_metrics.status(), 200);
+    let initial_metrics: Value = initial_metrics.json().await.unwrap();
+    assert_eq!(initial_metrics["outcomes"]["issued"], 0);
+    assert!(initial_metrics["outcomes"]["completion_rate"].is_null());
+    assert!(initial_metrics["outcomes"]["metrics_since"].is_string());
 
     let snapshot_text = std::fs::read_to_string(&config.snapshot_path).unwrap();
     let snapshot: Value = serde_json::from_str(&snapshot_text).unwrap();
@@ -349,7 +373,8 @@ async fn challenge_issue_move_completion_and_clearance_contract() {
             break;
         };
         seq += 1;
-        let response = send_move(&client, &base, &id, &binding_pair, seq, direction).await;
+        let response =
+            send_move_with_fallback(&client, &base, &id, &binding_pair, seq, direction, true).await;
         let status = response.status();
         let cookie = set_cookie_header(&response);
         let body: Value = response.json().await.unwrap();
@@ -452,6 +477,13 @@ async fn challenge_issue_move_completion_and_clearance_contract() {
     assert_eq!(metrics_body["server_authority"], true);
     assert_eq!(metrics_body["completed_24h"], 1);
     assert_eq!(metrics_body["max_moves"], 60);
+    assert_eq!(metrics_body["outcomes"]["issued"], 1);
+    assert_eq!(metrics_body["outcomes"]["completed"], 1);
+    assert_eq!(metrics_body["outcomes"]["invalid_attempts"], 1);
+    assert_eq!(metrics_body["outcomes"]["fallback_sessions"], 1);
+    assert_eq!(metrics_body["outcomes"]["completion_rate"], 1.0);
+    assert!(metrics_body["outcomes"]["metrics_since"].is_string());
+    assert!(!metrics_body.to_string().contains(&binding_value));
     assert_eq!(
         client
             .get(format!("{base}/api/v1/challenge/metrics"))
@@ -468,7 +500,7 @@ async fn challenge_issue_move_completion_and_clearance_contract() {
 #[tokio::test]
 async fn challenge_issue_rate_limits_and_invalid_attempt_cap() {
     let dir = TempDir::new().unwrap();
-    let (backend, _config, base, _bearer) = setup_challenge(
+    let (backend, _config, base, bearer) = setup_challenge(
         &dir,
         |cfg| {
             cfg.secure_cookies = true;
@@ -502,6 +534,16 @@ async fn challenge_issue_rate_limits_and_invalid_attempt_cap() {
     assert!(limited.headers().get("retry-after").is_some());
     let limited_body: Value = limited.json().await.unwrap();
     assert_eq!(limited_body["error"]["code"], "rate_limited");
+    let metrics = client
+        .get(format!("{base}/api/v1/challenge/metrics"))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(metrics.status(), 200);
+    let metrics_body: Value = metrics.json().await.unwrap();
+    assert_eq!(metrics_body["outcomes"]["issued"], 3);
+    assert_eq!(metrics_body["outcomes"]["superseded"], 2);
 
     // Separate backend with per-IP issuance limit and invalid attempt cap.
     let dir2 = TempDir::new().unwrap();
@@ -697,6 +739,17 @@ async fn challenge_parallel_completion_issues_one_clearance_and_expiry_purges() 
     backend.shutdown().await.unwrap();
     let purged = purge_expired_challenge_sessions(&config).unwrap();
     assert!(purged >= 2, "purged {purged}");
+    let expired_abandoned: i64 = conn
+        .query_row(
+            "SELECT COALESCE(SUM(expired_abandoned), 0) FROM challenge_daily_metrics",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        expired_abandoned >= 2,
+        "expired_abandoned={expired_abandoned}"
+    );
     let remaining: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM challenge_sessions WHERE id_hash IN (?1, ?2)",

@@ -14,7 +14,7 @@ use lieshees_core::challenge::{
     ChallengeState, ClearanceClaims, Direction, MoveOutcome, Observation, CLEARANCE_TTL_SECS,
     MAX_STATE_BYTES,
 };
-use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -31,6 +31,59 @@ use crate::timeutil::{after_secs, format_ts, now_rfc3339, now_utc, parse_ts};
 
 const MAX_ISSUE_BODY_BYTES: usize = 2048;
 const MAX_MOVE_BODY_BYTES: usize = 1024;
+
+#[derive(Clone, Copy)]
+enum ChallengeMetric {
+    Issued,
+    Completed,
+    ExpiredAbandoned,
+    Superseded,
+    InvalidAttempts,
+    FallbackSessions,
+}
+
+impl ChallengeMetric {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Issued => "issued",
+            Self::Completed => "completed",
+            Self::ExpiredAbandoned => "expired_abandoned",
+            Self::Superseded => "superseded",
+            Self::InvalidAttempts => "invalid_attempts",
+            Self::FallbackSessions => "fallback_sessions",
+        }
+    }
+}
+
+fn bump_challenge_metric_on(
+    conn: &Connection,
+    day: &str,
+    metric: ChallengeMetric,
+    count: i64,
+) -> rusqlite::Result<()> {
+    if count <= 0 {
+        return Ok(());
+    }
+    let column = metric.column();
+    let sql = format!(
+        "INSERT INTO challenge_daily_metrics (day, {column}) VALUES (?1, ?2)
+         ON CONFLICT(day) DO UPDATE SET {column} = {column} + excluded.{column}"
+    );
+    conn.execute(&sql, params![day, count])?;
+    Ok(())
+}
+
+fn bump_challenge_metric(
+    conn: &Connection,
+    metric: ChallengeMetric,
+    count: i64,
+) -> rusqlite::Result<()> {
+    if count <= 0 {
+        return Ok(());
+    }
+    let now = format_ts(now_utc());
+    bump_challenge_metric_on(conn, &now[..10], metric, count)
+}
 
 pub(crate) struct ChallengeLimiters {
     per_ip: WindowRateLimiter,
@@ -325,11 +378,14 @@ pub(crate) async fn issue_session(
             let id_hash = sha256_hex(raw_id.as_bytes());
 
             // One active challenge per binding/session: supersede any prior row.
-            tx.execute(
+            let superseded = tx.execute(
                 "UPDATE challenge_sessions SET consumed_at = ?1
                  WHERE binding_hash = ?2 AND consumed_at IS NULL",
                 params![now_ts, binding_hash_for_closure],
             )?;
+            if superseded > 0 {
+                bump_challenge_metric(&tx, ChallengeMetric::Superseded, superseded as i64)?;
+            }
             tx.execute(
                 "INSERT INTO challenge_sessions
                  (id_hash, domain_id, binding_hash, state, expires_at, consumed_at,
@@ -345,6 +401,7 @@ pub(crate) async fn issue_session(
                     max_invalid as i64
                 ],
             )?;
+            bump_challenge_metric(&tx, ChallengeMetric::Issued, 1)?;
             db::insert_audit(
                 &tx,
                 &AuditEntry {
@@ -409,6 +466,7 @@ struct StoredSession {
     invalid_attempts: i64,
     invalid_limit: i64,
     last_seq: i64,
+    fallback_used: i64,
 }
 
 fn validate_loaded_state(row: &StoredSession) -> Result<ChallengeState, BackendError> {
@@ -427,6 +485,7 @@ fn validate_loaded_state(row: &StoredSession) -> Result<ChallengeState, BackendE
         || row.invalid_attempts < 0
         || row.invalid_limit < 0
         || row.last_seq < 0
+        || !matches!(row.fallback_used, 0 | 1)
     {
         return Err(BackendError::Internal(
             "stored challenge counters are invalid".into(),
@@ -477,7 +536,8 @@ pub(crate) async fn get_session(
             let row: Option<StoredSession> = conn
                 .query_row(
                     "SELECT binding_hash, state, expires_at, consumed_at,
-                            moves_used, moves_limit, invalid_attempts, invalid_limit, last_seq
+                            moves_used, moves_limit, invalid_attempts, invalid_limit, last_seq,
+                            fallback_used
                      FROM challenge_sessions WHERE id_hash = ?1",
                     [&id_hash],
                     |row| {
@@ -491,6 +551,7 @@ pub(crate) async fn get_session(
                             invalid_attempts: row.get(6)?,
                             invalid_limit: row.get(7)?,
                             last_seq: row.get(8)?,
+                            fallback_used: row.get(9)?,
                         })
                     },
                 )
@@ -556,6 +617,8 @@ fn lieshees_backend_constant_eq(a: &str, b: &str) -> bool {
 struct MoveRequest {
     seq: u64,
     direction: Direction,
+    #[serde(default)]
+    fallback: bool,
 }
 
 struct MoveResult {
@@ -598,6 +661,7 @@ pub(crate) async fn move_session(
     let clearance_seed = derive_clearance_seed(state.master_key.key_bytes());
     let direction = req.direction;
     let seq = req.seq;
+    let fallback = req.fallback;
 
     let result = state
         .db
@@ -607,7 +671,7 @@ pub(crate) async fn move_session(
                 .query_row(
                     "SELECT c.binding_hash, c.state, c.expires_at, c.consumed_at,
                             c.moves_used, c.moves_limit, c.invalid_attempts, c.invalid_limit,
-                            c.last_seq, d.hostname
+                            c.last_seq, c.fallback_used, d.hostname
                      FROM challenge_sessions c
                      LEFT JOIN domains d ON d.id = c.domain_id
                      WHERE c.id_hash = ?1",
@@ -624,8 +688,9 @@ pub(crate) async fn move_session(
                                 invalid_attempts: row.get(6)?,
                                 invalid_limit: row.get(7)?,
                                 last_seq: row.get(8)?,
+                                fallback_used: row.get(9)?,
                             },
-                            row.get(9)?,
+                            row.get(10)?,
                         ))
                     },
                 )
@@ -633,6 +698,8 @@ pub(crate) async fn move_session(
             let Some((row, host)) = row else {
                 return Err(BackendError::NotFound("challenge session not found".into()));
             };
+            let fallback_new = fallback && row.fallback_used == 0;
+            let fallback_used = i64::from(fallback || row.fallback_used != 0);
             let Some(binding_hash) = binding_hash else {
                 return Err(BackendError::ForbiddenMessage(
                     "challenge binding cookie is missing or invalid".into(),
@@ -707,9 +774,9 @@ pub(crate) async fn move_session(
                     "UPDATE challenge_sessions
                      SET state = ?1, moves_used = ?2, invalid_attempts = ?3,
                          last_seq = ?4, consumed_at = ?5, clearance_issued_at = ?5,
-                         clearance_expires_at = ?6, clearance_nonce = ?7
-                     WHERE id_hash = ?8 AND binding_hash = ?9
-                       AND consumed_at IS NULL AND expires_at > ?10",
+                         clearance_expires_at = ?6, clearance_nonce = ?7, fallback_used = ?8
+                     WHERE id_hash = ?9 AND binding_hash = ?10
+                       AND consumed_at IS NULL AND expires_at > ?11",
                     params![
                         state_json,
                         challenge.moves_used as i64,
@@ -718,6 +785,7 @@ pub(crate) async fn move_session(
                         now_ts,
                         clearance_expires_at,
                         nonce,
+                        fallback_used,
                         id_hash,
                         row.binding_hash,
                         now_ts
@@ -727,6 +795,10 @@ pub(crate) async fn move_session(
                     return Err(BackendError::Conflict(
                         "challenge session already consumed or expired".into(),
                     ));
+                }
+                bump_challenge_metric(&tx, ChallengeMetric::Completed, 1)?;
+                if fallback_new {
+                    bump_challenge_metric(&tx, ChallengeMetric::FallbackSessions, 1)?;
                 }
                 db::insert_audit(
                     &tx,
@@ -755,13 +827,15 @@ pub(crate) async fn move_session(
             } else {
                 let updated = tx.execute(
                     "UPDATE challenge_sessions
-                     SET state = ?1, moves_used = ?2, invalid_attempts = ?3, last_seq = ?4
-                     WHERE id_hash = ?5 AND consumed_at IS NULL",
+                     SET state = ?1, moves_used = ?2, invalid_attempts = ?3, last_seq = ?4,
+                         fallback_used = ?5
+                     WHERE id_hash = ?6 AND consumed_at IS NULL",
                     params![
                         state_json,
                         challenge.moves_used as i64,
                         challenge.invalid_attempts as i64,
                         seq as i64,
+                        fallback_used,
                         id_hash
                     ],
                 )?;
@@ -769,6 +843,12 @@ pub(crate) async fn move_session(
                     return Err(BackendError::Conflict(
                         "challenge session already consumed".into(),
                     ));
+                }
+                if matches!(outcome, MoveOutcome::Blocked | MoveOutcome::GateLocked) {
+                    bump_challenge_metric(&tx, ChallengeMetric::InvalidAttempts, 1)?;
+                }
+                if fallback_new {
+                    bump_challenge_metric(&tx, ChallengeMetric::FallbackSessions, 1)?;
                 }
                 tx.commit()?;
                 Ok(MoveResult {
@@ -829,6 +909,8 @@ pub(crate) async fn challenge_metrics(
     let now = now_utc();
     let now_ts = format_ts(now);
     let completed_cutoff = format_ts(now - time::Duration::hours(24));
+    let window_days = 7;
+    let window_start = format_ts(now - time::Duration::days(window_days));
     let db = Arc::clone(&state.db);
     let config = Arc::clone(&state.config);
     let result = db
@@ -848,13 +930,62 @@ pub(crate) async fn challenge_metrics(
             )?;
             let completed_24h = count(
                 "SELECT COUNT(*) FROM challenge_sessions
-                 WHERE consumed_at IS NOT NULL AND consumed_at >= ?1",
+                 WHERE clearance_issued_at IS NOT NULL AND clearance_issued_at >= ?1",
                 &completed_cutoff,
             )?;
             let total: i64 =
                 conn.query_row("SELECT COUNT(*) FROM challenge_sessions", [], |row| {
                     row.get(0)
                 })?;
+            let window_start_day = window_start.get(..10).unwrap_or(&window_start).to_owned();
+            let window_end_day = now_ts.get(..10).unwrap_or(&now_ts).to_owned();
+            let metrics_since = db::get_state(conn, "challenge_metrics_since")?;
+            let (issued, completed, expired_abandoned, superseded, invalid_attempts, fallback_sessions):
+                (i64, i64, i64, i64, i64, i64) = conn.query_row(
+                "SELECT COALESCE(SUM(issued), 0), COALESCE(SUM(completed), 0),
+                        COALESCE(SUM(expired_abandoned), 0), COALESCE(SUM(superseded), 0),
+                        COALESCE(SUM(invalid_attempts), 0), COALESCE(SUM(fallback_sessions), 0)
+                 FROM challenge_daily_metrics
+                 WHERE day >= ?1 AND day <= ?2",
+                 params![&window_start_day, &window_end_day],
+                 |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
+            )?;
+            let daily = {
+                let mut stmt = conn.prepare(
+                    "SELECT day, issued, completed, expired_abandoned, superseded,
+                            invalid_attempts, fallback_sessions
+                     FROM challenge_daily_metrics
+                     WHERE day >= ?1 AND day <= ?2
+                     ORDER BY day ASC",
+                )?;
+                let rows = stmt.query_map(params![&window_start_day, &window_end_day], |row| {
+                    Ok(json!({
+                        "date": row.get::<_, String>(0)?,
+                        "issued": row.get::<_, i64>(1)?,
+                        "completed": row.get::<_, i64>(2)?,
+                        "expired_abandoned": row.get::<_, i64>(3)?,
+                        "superseded": row.get::<_, i64>(4)?,
+                        "invalid_attempts": row.get::<_, i64>(5)?,
+                        "fallback_sessions": row.get::<_, i64>(6)?,
+                    }))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let coverage = match metrics_since.as_deref() {
+                None => "unknown",
+                Some(since) if since <= window_start.as_str() => "complete",
+                Some(_) => "partial",
+            };
+            let completion_rate = (issued > 0).then(|| completed as f64 / issued as f64);
             Ok(json!({
                 "active_sessions": active,
                 "expired_pending_purge": expired_pending,
@@ -872,6 +1003,22 @@ pub(crate) async fn challenge_metrics(
                 "clearance_key_id": clearance_key_id(),
                 "clearance_ttl_default_secs": CLEARANCE_TTL_SECS,
                 "challenge_exemptions": &config.challenge_exemptions,
+                "outcomes": {
+                    "window_days": window_days,
+                    "window_start": window_start,
+                    "window_end": now_ts,
+                    "metrics_since": metrics_since,
+                    "coverage": coverage,
+                    "issued": issued,
+                    "completed": completed,
+                    "expired_abandoned": expired_abandoned,
+                    "superseded": superseded,
+                    "invalid_attempts": invalid_attempts,
+                    "fallback_sessions": fallback_sessions,
+                    "completion_rate": completion_rate,
+                    "daily": daily,
+                    "note": "Aggregate counts survive session purge. Fallback usage is client-reported; these metrics do not prove human or automated behavior."
+                },
             }))
         })
         .await;
@@ -887,15 +1034,34 @@ pub(crate) async fn challenge_metrics(
     }
 }
 
-pub(crate) async fn purge_expired(db: &Arc<Db>) -> Result<usize, BackendError> {
+pub(crate) fn purge_expired_conn(conn: &mut Connection) -> Result<usize, BackendError> {
     let now_ts = format_ts(now_utc());
-    db.run(move |conn| {
-        Ok(conn.execute(
-            "DELETE FROM challenge_sessions WHERE expires_at <= ?1",
-            [now_ts],
-        )?)
-    })
-    .await
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let expired = {
+        let mut stmt = tx.prepare(
+            "SELECT substr(expires_at, 1, 10), COUNT(*)
+             FROM challenge_sessions
+             WHERE consumed_at IS NULL AND expires_at <= ?1
+             GROUP BY substr(expires_at, 1, 10)",
+        )?;
+        let rows = stmt.query_map([&now_ts], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (day, count) in expired {
+        bump_challenge_metric_on(&tx, &day, ChallengeMetric::ExpiredAbandoned, count)?;
+    }
+    let deleted = tx.execute(
+        "DELETE FROM challenge_sessions WHERE expires_at <= ?1",
+        [&now_ts],
+    )?;
+    tx.commit()?;
+    Ok(deleted)
+}
+
+pub(crate) async fn purge_expired(db: &Arc<Db>) -> Result<usize, BackendError> {
+    db.run(move |conn| purge_expired_conn(conn)).await
 }
 
 #[cfg(test)]

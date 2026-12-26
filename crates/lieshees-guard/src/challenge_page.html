@@ -220,7 +220,7 @@ button.secondary { background: transparent; color: #176947; }
         method: "POST",
         credentials: "same-origin",
         headers: { "content-type": "application/json", "accept": "application/json" },
-        body: JSON.stringify({ seq: nextSeq, direction: direction })
+        body: JSON.stringify({ seq: nextSeq, direction: direction, fallback: textMode.checked })
       });
       const payload = await parseResponse(response);
       seq = nextSeq;

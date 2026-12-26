@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 const V1_SCHEMA: &str = r#"
 CREATE TABLE users (
@@ -179,6 +179,20 @@ ALTER TABLE events ADD COLUMN outcome TEXT;
 ALTER TABLE events ADD COLUMN snapshot_version INTEGER;
 "#;
 
+const V4_MIGRATION: &str = r#"
+ALTER TABLE challenge_sessions ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE challenge_daily_metrics (
+    day TEXT PRIMARY KEY NOT NULL,
+    issued INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    expired_abandoned INTEGER NOT NULL DEFAULT 0,
+    superseded INTEGER NOT NULL DEFAULT 0,
+    invalid_attempts INTEGER NOT NULL DEFAULT 0,
+    fallback_sessions INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -258,6 +272,17 @@ fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(V3_MIGRATION)?;
         tx.pragma_update(None, "user_version", 3)?;
+        tx.commit()?;
+    }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 3 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V4_MIGRATION)?;
+        tx.pragma_update(None, "user_version", 4)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO system_state(key, value) VALUES ('challenge_metrics_since', ?1)",
+            [now_rfc3339()],
+        )?;
         tx.commit()?;
     }
     Ok(())
