@@ -18,6 +18,13 @@ All notable changes to Lieshees are documented here.
 
 ### Changed
 
+- Made challenge static/runtime exemptions configurable via backend
+  `challenge_exemptions` (`extensions` and `paths` bounded allowlists),
+  serialized into the Guard snapshot and enforced by both Guard and challenge
+  issuance. Defaults preserve static asset exemptions but narrow `.well-known`
+  to `/.well-known/acme-challenge/*`; the challenge API remains always exempt.
+  Added `lieshees_challenge_exempted_total` metrics and exposed the policy in
+  settings/challenge responses (#35).
 - Relicensed software from MIT to `AGPL-3.0-or-later` and documentation to
   `CC-BY-SA-4.0`; commercial sale remains allowed, with source-availability and
   ShareAlike obligations. The published `v0.1.0` snapshot remains MIT.

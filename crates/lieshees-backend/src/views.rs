@@ -364,6 +364,7 @@ pub(crate) async fn get_settings(
             "argon2_parallelism": config.argon2_parallelism,
             "secure_cookies": config.secure_cookies,
             "static_frontend_enabled": config.static_dir.is_some(),
+            "challenge_exemptions": &config.challenge_exemptions,
             "snapshot_version": values["snapshot_version"],
             "last_snapshot_at": values["last_snapshot_at"],
         }))

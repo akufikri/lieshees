@@ -91,6 +91,7 @@ pub fn base_config(dir: &Path) -> BackendConfig {
         challenge_issue_per_ip: 30,
         challenge_issue_window_secs: 60,
         challenge_cleanup_interval_secs: 60,
+        challenge_exemptions: lieshees_core::challenge::ChallengeExemptions::default(),
     };
     write_master_key(&config.master_key_path);
     config

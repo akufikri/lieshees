@@ -22,8 +22,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use lieshees_core::challenge::{
-    canonicalize_request_path, is_challenge_api_path, is_static_asset_path, verify_clearance,
-    ChallengeTrigger,
+    canonicalize_request_path, is_challenge_api_path, verify_clearance, ChallengeTrigger,
 };
 use lieshees_core::{
     canonical_hostname, canonicalize_host_header, SnapshotError, ValidatedSnapshot,
@@ -142,6 +141,7 @@ struct Counters {
     connection_limit_rejections_total: AtomicU64,
     tls_handshake_failures_total: AtomicU64,
     challenges_served_total: AtomicU64,
+    challenge_exempted_total: AtomicU64,
     challenge_api_requests_total: AtomicU64,
     challenge_api_errors_total: AtomicU64,
     clearance_accepted_total: AtomicU64,
@@ -779,56 +779,70 @@ async fn handle_proxy(
     }
 
     if let Some(rule) = snapshot.challenge_for(&host) {
-        if !is_static_asset_path(&path) {
-            let scope_matched = rule.matched_scope(&path).is_some();
-            let triggered = scope_matched
-                && match rule.trigger {
+        if rule.matched_scope(&path).is_some() {
+            if snapshot.challenge_exemptions().matches_canonical(&path) {
+                state
+                    .counters
+                    .challenge_exempted_total
+                    .fetch_add(1, Ordering::Relaxed);
+            } else {
+                let triggered = match rule.trigger {
                     ChallengeTrigger::Always => true,
                     ChallengeTrigger::Managed => match rule.risk_threshold {
                         Some(threshold) => request_risk(&req) >= threshold,
                         None => true,
                     },
                 };
-            if triggered {
-                let secure = state.config.tls.is_some();
-                let clearance_token = request_cookie(req.headers(), clearance_cookie_name(secure));
-                let binding = request_cookie(req.headers(), challenge_cookie_name(secure));
-                let mut cleared = false;
-                let now = OffsetDateTime::now_utc().unix_timestamp();
-                match (clearance_token, binding) {
-                    (Some(token), Some(binding)) => {
-                        match verify_clearance(
-                            &token,
-                            snapshot.clearance_keys(),
-                            &host,
-                            &path,
-                            Some(&binding),
-                            now,
-                        ) {
-                            Ok(claims) => {
-                                if state.replay_cache.accept(
-                                    &claims.nonce,
-                                    &claims.binding_hash,
-                                    claims.exp,
-                                    now,
-                                ) {
-                                    state
-                                        .counters
-                                        .clearance_accepted_total
-                                        .fetch_add(1, Ordering::Relaxed);
-                                    cleared = true;
-                                } else {
-                                    state
-                                        .counters
-                                        .clearance_replay_rejected_total
-                                        .fetch_add(1, Ordering::Relaxed);
+                if triggered {
+                    let secure = state.config.tls.is_some();
+                    let clearance_token =
+                        request_cookie(req.headers(), clearance_cookie_name(secure));
+                    let binding = request_cookie(req.headers(), challenge_cookie_name(secure));
+                    let mut cleared = false;
+                    let now = OffsetDateTime::now_utc().unix_timestamp();
+                    match (clearance_token, binding) {
+                        (Some(token), Some(binding)) => {
+                            match verify_clearance(
+                                &token,
+                                snapshot.clearance_keys(),
+                                &host,
+                                &path,
+                                Some(&binding),
+                                now,
+                            ) {
+                                Ok(claims) => {
+                                    if state.replay_cache.accept(
+                                        &claims.nonce,
+                                        &claims.binding_hash,
+                                        claims.exp,
+                                        now,
+                                    ) {
+                                        state
+                                            .counters
+                                            .clearance_accepted_total
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        cleared = true;
+                                    } else {
+                                        state
+                                            .counters
+                                            .clearance_replay_rejected_total
+                                            .fetch_add(1, Ordering::Relaxed);
+                                        state
+                                            .counters
+                                            .clearance_rejected_total
+                                            .fetch_add(1, Ordering::Relaxed);
+                                    }
+                                }
+                                Err(_) => {
                                     state
                                         .counters
                                         .clearance_rejected_total
                                         .fetch_add(1, Ordering::Relaxed);
                                 }
                             }
-                            Err(_) => {
+                        }
+                        (Some(_), None) | (None, Some(_)) | (None, None) => {
+                            if req.headers().get_all(COOKIE).iter().next().is_some() {
                                 state
                                     .counters
                                     .clearance_rejected_total
@@ -836,21 +850,13 @@ async fn handle_proxy(
                             }
                         }
                     }
-                    (Some(_), None) | (None, Some(_)) | (None, None) => {
-                        if req.headers().get_all(COOKIE).iter().next().is_some() {
-                            state
-                                .counters
-                                .clearance_rejected_total
-                                .fetch_add(1, Ordering::Relaxed);
-                        }
+                    if !cleared {
+                        state
+                            .counters
+                            .challenges_served_total
+                            .fetch_add(1, Ordering::Relaxed);
+                        return challenge_page_response(&state, StatusCode::FORBIDDEN);
                     }
-                }
-                if !cleared {
-                    state
-                        .counters
-                        .challenges_served_total
-                        .fetch_add(1, Ordering::Relaxed);
-                    return challenge_page_response(&state, StatusCode::FORBIDDEN);
                 }
             }
         }
@@ -1337,6 +1343,7 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
          lieshees_connection_limit_rejections_total {}\n\
          lieshees_tls_handshake_failures_total {}\n\
          lieshees_challenges_served_total {}\n\
+         lieshees_challenge_exempted_total {}\n\
          lieshees_challenge_api_requests_total {}\n\
          lieshees_challenge_api_errors_total {}\n\
          lieshees_clearance_accepted_total {}\n\
@@ -1356,6 +1363,7 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
         c.connection_limit_rejections_total.load(Ordering::Relaxed),
         c.tls_handshake_failures_total.load(Ordering::Relaxed),
         c.challenges_served_total.load(Ordering::Relaxed),
+        c.challenge_exempted_total.load(Ordering::Relaxed),
         c.challenge_api_requests_total.load(Ordering::Relaxed),
         c.challenge_api_errors_total.load(Ordering::Relaxed),
         c.clearance_accepted_total.load(Ordering::Relaxed),

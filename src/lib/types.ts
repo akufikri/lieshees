@@ -221,6 +221,11 @@ export interface SecurityResponse {
   api_tokens: ApiTokenMetadata[];
 }
 
+export interface ChallengeExemptions {
+  extensions: string[];
+  paths: string[];
+}
+
 export interface SettingsResponse {
   bind: string;
   master_key_id: string;
@@ -234,6 +239,7 @@ export interface SettingsResponse {
   argon2_parallelism: number;
   secure_cookies: boolean;
   static_frontend_enabled: boolean;
+  challenge_exemptions: ChallengeExemptions;
   snapshot_version: number;
   last_snapshot_at: string | null;
 }
@@ -281,4 +287,5 @@ export interface ChallengeMetrics {
   cleanup_interval_secs: number;
   clearance_key_id: string;
   clearance_ttl_default_secs: number;
+  challenge_exemptions: ChallengeExemptions;
 }

@@ -126,6 +126,10 @@ export default function ChallengePage() {
                       value: "Managed route + optional static risk threshold, or Always",
                     },
                     {
+                      label: "Configured exemptions",
+                      value: `${metrics.challenge_exemptions.extensions.length} extensions · ${metrics.challenge_exemptions.paths.length} paths (challenge API always exempt)`,
+                    },
+                    {
                       label: "Snapshot safety",
                       value:
                         "Offline signature, host, scope, expiry and binding checks; no per-request database query in Guard",

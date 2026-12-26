@@ -180,6 +180,10 @@ export default function SettingsPage() {
                   ),
                 },
                 {
+                  label: "Challenge exemptions",
+                  value: `${settings.challenge_exemptions.extensions.length} extensions · ${settings.challenge_exemptions.paths.length} paths`,
+                },
+                {
                   label: "Last snapshot",
                   value: settings.last_snapshot_at
                     ? formatDateTime(settings.last_snapshot_at)

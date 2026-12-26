@@ -7,8 +7,8 @@ use std::time::Duration;
 use common::*;
 use lieshees_backend::BackendConfig;
 use lieshees_core::challenge::{
-    derive_clearance_seed, hash_binding_token, sha256_hex, sign_clearance, ClearanceClaims,
-    CLEARANCE_KEY_ID,
+    derive_clearance_seed, hash_binding_token, sha256_hex, sign_clearance, ChallengeExemptions,
+    ClearanceClaims, CLEARANCE_KEY_ID,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -584,4 +584,152 @@ async fn guard_trigger_clearance_interstitial_and_backend_failure_modes() {
     assert_eq!(upstream.hits.load(Ordering::SeqCst), hits_before);
 
     guard_broken.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn configured_challenge_exemptions_override_defaults_end_to_end() {
+    let dir = TempDir::new().unwrap();
+    let mut config = base_config(dir.path());
+    config.secure_cookies = false;
+    config.challenge_exemptions = ChallengeExemptions {
+        extensions: vec!["css".into()],
+        paths: vec!["/health/*".into()],
+    };
+    setup_admin(&config).await;
+    let bearer = create_api_token(&config).await;
+
+    let upstream = recording_upstream().await;
+    let (backend, base, resolver) =
+        start_with_mock(config.clone(), Arc::new(MockResolver::new())).await;
+    let client = client();
+    let verified = create_and_verify_domain(
+        &client,
+        &base,
+        &bearer,
+        &resolver,
+        "app.example.test",
+        &upstream.addr,
+    )
+    .await;
+    let domain_id = verified["id"].as_str().unwrap().to_owned();
+    let policy = client
+        .post(format!("{base}/api/v1/policies"))
+        .bearer_auth(&bearer)
+        .json(&json!({
+            "domain_id": domain_id,
+            "document": {
+                "mode": "challenge",
+                "challenge": {
+                    "trigger": "always",
+                    "paths": ["/*"],
+                    "difficulty": "easy",
+                    "variant": 0
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(policy.status(), 201);
+    let policy: Value = policy.json().await.unwrap();
+    let publish = client
+        .post(format!(
+            "{base}/api/v1/policies/{}/publish",
+            policy["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(publish.status(), 200);
+
+    let guard = start_guard(&config, Some(base.clone()), Vec::new()).await;
+    let guard_public = guard.public_addr();
+    let guard_base = format!("http://app.example.test:{}", guard_public.port());
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .resolve("app.example.test", guard_public)
+        .build()
+        .unwrap();
+
+    // Removing "js" from the configured extension allowlist must challenge a
+    // formerly default-exempt static path instead of forwarding it.
+    let response = client
+        .get(format!("{guard_base}/protected/app.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("Verify to continue"));
+    assert_eq!(upstream.hits.load(Ordering::SeqCst), 0);
+
+    // Configured extension and path allowlists still bypass the challenge.
+    for path in ["/protected/app.css", "/health/check"] {
+        let response = client
+            .get(format!("{guard_base}{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{path}");
+        assert_eq!(response.text().await.unwrap(), "upstream-ok");
+    }
+    assert_eq!(upstream.hits.load(Ordering::SeqCst), 2);
+
+    // The custom path allowlist omits ACME, so a well-known path that the
+    // default allowlist would exempt is challenged instead of hardcoded.
+    let response = client
+        .get(format!("{guard_base}/.well-known/acme-challenge/token"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert!(response
+        .text()
+        .await
+        .unwrap()
+        .contains("Verify to continue"));
+    assert_eq!(upstream.hits.load(Ordering::SeqCst), 2);
+
+    // Backend issuance applies the same configured exemptions as Guard.
+    let issued = client
+        .post(format!("{guard_base}/api/v1/challenge/sessions"))
+        .json(&json!({
+            "host": "app.example.test",
+            "path": "/protected/app.js"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(issued.status(), 201);
+    let exempt_issue = client
+        .post(format!("{guard_base}/api/v1/challenge/sessions"))
+        .json(&json!({
+            "host": "app.example.test",
+            "path": "/protected/app.css"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exempt_issue.status(), 404);
+
+    let metrics = client
+        .get(format!("http://{}/metrics", guard.status_addr()))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        metrics.contains("lieshees_challenge_exempted_total 2"),
+        "{metrics}"
+    );
+
+    guard.shutdown().await.unwrap();
+    backend.shutdown().await.unwrap();
 }

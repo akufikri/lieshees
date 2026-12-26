@@ -14,6 +14,9 @@ pub const VARIANT_COUNT: u8 = 8;
 pub const MAX_STATE_BYTES: usize = 16 * 1024;
 pub const MAX_SCOPE_PATTERNS: usize = 32;
 pub const MAX_SCOPE_LEN: usize = 128;
+pub const MAX_EXEMPT_EXTENSIONS: usize = 64;
+pub const MAX_EXEMPT_EXTENSION_LEN: usize = 16;
+pub const MAX_EXEMPT_PATHS: usize = 32;
 pub const MAX_CLEARANCE_TOKEN_LEN: usize = 2048;
 pub const CLEARANCE_KEY_ID: &str = "clearance-v1";
 pub const MAX_CLEARANCE_TTL_SECS: i64 = 120;
@@ -234,12 +237,121 @@ pub fn path_matches(pattern: &str, request_path: &str) -> bool {
     let Ok(path) = canonicalize_request_path(request_path) else {
         return false;
     };
-    if glob_match(pattern.as_bytes(), path.as_bytes()) {
-        return true;
+    scope_matches_canonical(pattern, &path)
+}
+
+fn scope_matches_canonical(pattern: &str, canonical_path: &str) -> bool {
+    glob_match(pattern.as_bytes(), canonical_path.as_bytes())
+        || pattern
+            .strip_suffix("/*")
+            .is_some_and(|base| base.eq_ignore_ascii_case(canonical_path))
+}
+
+/// Bounded, deployment-level challenge bypass policy for static/runtime
+/// assets. The challenge API itself is always served separately and never
+/// controlled by this list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeExemptions {
+    #[serde(default = "default_exempt_extensions")]
+    pub extensions: Vec<String>,
+    #[serde(default = "default_exempt_paths")]
+    pub paths: Vec<String>,
+}
+
+impl Default for ChallengeExemptions {
+    fn default() -> Self {
+        Self {
+            extensions: default_exempt_extensions(),
+            paths: default_exempt_paths(),
+        }
     }
-    pattern
-        .strip_suffix("/*")
-        .is_some_and(|base| base.eq_ignore_ascii_case(&path))
+}
+
+fn default_exempt_extensions() -> Vec<String> {
+    [
+        "css", "js", "mjs", "map", "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico",
+        "woff", "woff2", "ttf", "otf", "eot", "mp4", "webm",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn default_exempt_paths() -> Vec<String> {
+    vec![
+        "/favicon.ico".to_owned(),
+        "/.well-known/acme-challenge/*".to_owned(),
+    ]
+}
+
+impl ChallengeExemptions {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.extensions.len() > MAX_EXEMPT_EXTENSIONS {
+            return Err(format!(
+                "challenge_exemptions.extensions must contain at most {MAX_EXEMPT_EXTENSIONS} entries"
+            ));
+        }
+        let mut seen_extensions = std::collections::HashSet::new();
+        for extension in &self.extensions {
+            if extension.is_empty() || extension.len() > MAX_EXEMPT_EXTENSION_LEN {
+                return Err(format!(
+                    "challenge_exemptions extension must be 1..={MAX_EXEMPT_EXTENSION_LEN} characters"
+                ));
+            }
+            if !extension
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-'))
+            {
+                return Err(format!(
+                    "challenge_exemptions extension '{extension}' must be lowercase ASCII letters, digits, '+' or '-'"
+                ));
+            }
+            if !seen_extensions.insert(extension.as_str()) {
+                return Err(format!(
+                    "challenge_exemptions extension '{extension}' is duplicated"
+                ));
+            }
+        }
+        if self.paths.len() > MAX_EXEMPT_PATHS {
+            return Err(format!(
+                "challenge_exemptions.paths must contain at most {MAX_EXEMPT_PATHS} entries"
+            ));
+        }
+        let mut seen_paths = std::collections::HashSet::new();
+        for path in &self.paths {
+            validate_scope_pattern(path)
+                .map_err(|e| format!("invalid challenge_exemptions path '{path}': {e}"))?;
+            if !seen_paths.insert(path.as_str()) {
+                return Err(format!("challenge_exemptions path '{path}' is duplicated"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn matches(&self, request_path: &str) -> bool {
+        let Ok(path) = canonicalize_request_path(request_path) else {
+            return false;
+        };
+        self.matches_canonical(&path)
+    }
+
+    pub fn matches_canonical(&self, canonical_path: &str) -> bool {
+        if self
+            .paths
+            .iter()
+            .any(|pattern| scope_matches_canonical(pattern, canonical_path))
+        {
+            return true;
+        }
+        let segment = canonical_path.rsplit('/').next().unwrap_or(canonical_path);
+        let Some((_, extension)) = segment.rsplit_once('.') else {
+            return false;
+        };
+        self.extensions
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+    }
 }
 
 fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
@@ -275,40 +387,10 @@ pub fn is_challenge_api_path(path: &str) -> bool {
     path == "/api/v1/challenge" || path.starts_with("/api/v1/challenge/")
 }
 
-/// Static/runtime assets are exempt by default to prevent challenge loops.
+/// Default static/runtime exemption check. Production callers use the
+/// deployment-configured [`ChallengeExemptions`] from config or snapshot.
 pub fn is_static_asset_path(path: &str) -> bool {
-    let Ok(path) = canonicalize_request_path(path) else {
-        return false;
-    };
-    if path == "/favicon.ico" || path.starts_with("/.well-known/") {
-        return true;
-    }
-    let segment = path.rsplit('/').next().unwrap_or(&path);
-    let Some((_, extension)) = segment.rsplit_once('.') else {
-        return false;
-    };
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "css"
-            | "js"
-            | "mjs"
-            | "map"
-            | "png"
-            | "jpg"
-            | "jpeg"
-            | "gif"
-            | "webp"
-            | "avif"
-            | "svg"
-            | "ico"
-            | "woff"
-            | "woff2"
-            | "ttf"
-            | "otf"
-            | "eot"
-            | "mp4"
-            | "webm"
-    )
+    ChallengeExemptions::default().matches(path)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1348,6 +1430,91 @@ mod tests {
         assert!(!is_static_asset_path("/checkout"));
         assert!(is_challenge_api_path("/api/v1/challenge/sessions"));
         assert!(!is_challenge_api_path("/checkout"));
+    }
+
+    #[test]
+    fn challenge_exemptions_are_bounded_configurable_and_safe() {
+        let defaults = ChallengeExemptions::default();
+        defaults.validate().unwrap();
+        assert!(defaults.matches("/app.js"));
+        assert!(defaults.matches("/img/logo.WEBP"));
+        assert!(defaults.matches("/favicon.ico"));
+        assert!(defaults.matches("/.well-known/acme-challenge/token"));
+        assert!(defaults.matches("/protected/dashboard.js"));
+        assert!(!defaults.matches("/.well-known/apple-app-site-association"));
+        assert!(!defaults.matches("/checkout"));
+
+        let custom = ChallengeExemptions {
+            extensions: vec!["css".into(), "svg+xml".into()],
+            paths: vec!["/health".into(), "/assets/*".into()],
+        };
+        custom.validate().unwrap();
+        assert!(custom.matches("/protected/app.css"));
+        assert!(custom.matches("/protected/app.CSS"));
+        assert!(!custom.matches("/protected/app.js"));
+        assert!(!custom.matches("/protected/app.js?download=1"));
+        assert!(custom.matches("/health?probe=1"));
+        assert!(custom.matches("/assets/logo"));
+        assert!(custom.matches("/assets/nested/file"));
+        assert!(!custom.matches("/assetsx/logo"));
+        assert!(!custom.matches("/protected/app.css/extra"));
+        assert!(!custom.matches("/./protected%2fapp.js"));
+        assert!(custom.matches("/./protected%2fapp.css"));
+
+        let none = ChallengeExemptions {
+            extensions: Vec::new(),
+            paths: Vec::new(),
+        };
+        none.validate().unwrap();
+        assert!(!none.matches("/app.js"));
+        assert!(!none.matches("/favicon.ico"));
+
+        for invalid in [
+            ChallengeExemptions {
+                extensions: vec![".js".into()],
+                paths: Vec::new(),
+            },
+            ChallengeExemptions {
+                extensions: vec!["JS".into()],
+                paths: Vec::new(),
+            },
+            ChallengeExemptions {
+                extensions: vec!["js".into(), "js".into()],
+                paths: Vec::new(),
+            },
+            ChallengeExemptions {
+                extensions: vec!["x".repeat(MAX_EXEMPT_EXTENSION_LEN + 1)],
+                paths: Vec::new(),
+            },
+            ChallengeExemptions {
+                extensions: (0..=MAX_EXEMPT_EXTENSIONS)
+                    .map(|i| format!("e{i}"))
+                    .collect(),
+                paths: Vec::new(),
+            },
+            ChallengeExemptions {
+                extensions: Vec::new(),
+                paths: vec!["relative".into()],
+            },
+            ChallengeExemptions {
+                extensions: Vec::new(),
+                paths: vec!["/has space".into()],
+            },
+            ChallengeExemptions {
+                extensions: Vec::new(),
+                paths: vec!["/double**".into()],
+            },
+            ChallengeExemptions {
+                extensions: Vec::new(),
+                paths: vec!["/same".into(), "/same".into()],
+            },
+            ChallengeExemptions {
+                extensions: Vec::new(),
+                paths: (0..=MAX_EXEMPT_PATHS).map(|i| format!("/p{i}")).collect(),
+            },
+        ] {
+            assert!(invalid.validate().is_err(), "accepted {invalid:?}");
+        }
     }
 
     #[test]

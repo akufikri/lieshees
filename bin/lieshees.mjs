@@ -227,6 +227,30 @@ function configObject() {
     challenge_issue_per_ip: 30,
     challenge_issue_window_secs: 60,
     challenge_cleanup_interval_secs: 60,
+    challenge_exemptions: {
+      extensions: [
+        "css",
+        "js",
+        "mjs",
+        "map",
+        "png",
+        "jpg",
+        "jpeg",
+        "gif",
+        "webp",
+        "avif",
+        "svg",
+        "ico",
+        "woff",
+        "woff2",
+        "ttf",
+        "otf",
+        "eot",
+        "mp4",
+        "webm",
+      ],
+      paths: ["/favicon.ico", "/.well-known/acme-challenge/*"],
+    },
   };
 }
 

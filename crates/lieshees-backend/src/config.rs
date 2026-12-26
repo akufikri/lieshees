@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use lieshees_core::challenge::ChallengeExemptions;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -49,6 +50,8 @@ pub struct BackendConfig {
     pub challenge_issue_window_secs: u64,
     #[serde(default = "default_challenge_cleanup_interval_secs")]
     pub challenge_cleanup_interval_secs: u64,
+    #[serde(default)]
+    pub challenge_exemptions: ChallengeExemptions,
 }
 
 fn default_challenge_ttl_secs() -> u64 {
@@ -250,6 +253,9 @@ impl BackendConfig {
                 "challenge_issue_window_secs must be between 1 and 3600".into(),
             ));
         }
+        self.challenge_exemptions
+            .validate()
+            .map_err(|e| ConfigError::Invalid(format!("challenge_exemptions: {e}")))?;
         if !(1..=3600).contains(&self.challenge_cleanup_interval_secs) {
             return Err(ConfigError::Invalid(
                 "challenge_cleanup_interval_secs must be between 1 and 3600".into(),
@@ -325,6 +331,7 @@ mod tests {
         assert_eq!(config.challenge_issue_per_ip, 30);
         assert_eq!(config.challenge_issue_window_secs, 60);
         assert_eq!(config.challenge_cleanup_interval_secs, 60);
+        assert_eq!(config.challenge_exemptions, ChallengeExemptions::default());
     }
 
     #[test]
@@ -390,6 +397,41 @@ mod tests {
         value["challenge_max_moves"] = serde_json::json!(16);
         let config: BackendConfig = serde_json::from_value(value).unwrap();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn validates_challenge_exemptions() {
+        let mut value = base_config();
+        value["challenge_exemptions"] = serde_json::json!({
+            "extensions": ["css"],
+            "paths": ["/health/*"]
+        });
+        let config: BackendConfig = serde_json::from_value(value.clone()).unwrap();
+        config.validate().unwrap();
+        assert_eq!(config.challenge_exemptions.extensions, vec!["css"]);
+
+        for bad in [
+            serde_json::json!({"extensions": [".js"], "paths": []}),
+            serde_json::json!({"extensions": ["JS"], "paths": []}),
+            serde_json::json!({"extensions": [], "paths": ["relative"]}),
+            serde_json::json!({"extensions": ["x".repeat(17)], "paths": []}),
+            serde_json::json!({
+                "extensions": (0..65).map(|i| format!("e{i}")).collect::<Vec<_>>(),
+                "paths": []
+            }),
+            serde_json::json!({
+                "extensions": [],
+                "paths": (0..33).map(|i| format!("/p{i}")).collect::<Vec<_>>()
+            }),
+            serde_json::json!({"extensions": [], "paths": [], "extra": true}),
+        ] {
+            value["challenge_exemptions"] = bad;
+            let config: Result<BackendConfig, _> = serde_json::from_value(value.clone());
+            assert!(config
+                .as_ref()
+                .map(|c| c.validate().is_err())
+                .unwrap_or(true));
+        }
     }
 
     #[test]
