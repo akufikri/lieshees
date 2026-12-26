@@ -156,6 +156,19 @@ async fn receiver_auth_atomic_validation_and_idempotence() {
     assert_eq!(items[1]["snapshot_version"], 0);
     assert!(items[1]["action"].is_null());
     assert!(!value.to_string().contains("PRIVATE_MARKER"));
+    let decoy = json!({
+        "id": "a1a2a3a4-4444-4444-8444-444444444444",
+        "occurred_at": "2026-01-01T00:00:00Z",
+        "hostname": "example.com",
+        "method": "OTHER",
+        "route_label": "other",
+        "status_class": null,
+        "duration_ms": null,
+        "outcome": "decoy_page",
+        "snapshot_version": 0
+    });
+    let response = post(json!({"events": [decoy]})).send().await.unwrap();
+    assert_eq!(response.status(), 200);
     backend.shutdown().await.unwrap();
 }
 

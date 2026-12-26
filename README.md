@@ -159,6 +159,49 @@ The backend stops accepting new telemetry when the events table reaches
 events until capacity is available. Duplicate-only retries remain accepted at
 capacity. These counters do not establish complete historical coverage.
 
+## Experimental decoy lab
+
+`lieshees-decoy-lab` is a separate, non-production synthetic service for the
+LS-14 isolation experiment. It is not Guard decoy routing and does not redirect
+real users. Build and run it with an example config:
+
+```bash
+cp examples/decoy-lab.json examples/decoy-lab.local.json
+mkdir -p cache
+openssl rand -hex 24 > cache/decoy-lab.token
+chmod 600 cache/decoy-lab.token
+cargo run -p lieshees-decoy-lab -- --config examples/decoy-lab.local.json
+```
+
+The service accepts only a canonical `.test` hostname and a loopback bind. It
+serves two synthetic fixture routes (`/` and `/api/synthetic/records`);
+unknown paths return 404 and non-GET/HEAD methods return 405. It uses no
+cookies, database, credentials, upstream, or production data. `enabled: false`
+returns 404 and records no interaction. Request bodies above `max_body_bytes`
+are rejected; sessions are bounded by `session_ttl_secs`, `max_sessions`,
+`max_requests_per_session`, and `max_concurrent_requests`, with a per-request
+`request_timeout_ms` limit.
+
+Interaction labels are sent as telemetry outcomes (`decoy_page`, `decoy_api`,
+`decoy_not_found`, `decoy_not_allowed`, `decoy_limited`) with UTC timestamps,
+through the existing `/internal/telemetry/events` receiver. The event payload
+keeps method `OTHER`, `route_label` `other`, status/duration `null`, and snapshot
+version `0`; paths, queries, headers, cookies, and bodies are never recorded.
+Telemetry is optional and asynchronous; a bounded queue drops and counts events
+when the receiver is slow or unavailable. For a lab receiver, configure the same
+`telemetry_token_path` as the backend and use a throwaway backend database with
+the `.test` domain marked active/verified; no production backend is required.
+
+The lab crate has no connector to a production upstream. It rejects non-loopback
+telemetry URLs, and tests use a dummy production listener to prove the service
+never connects to it and does not fall back when disabled or limited. Those
+checks are application-level boundaries, not a kernel sandbox: for an actual
+experiment, run the process inside an OS/container policy that denies outbound
+traffic except the loopback telemetry endpoint and bounds CPU and memory. If the
+service stops, exceeds a budget, or is disabled, only the decoy path is affected;
+the protected application remains separate. If there is no decision benefit,
+disable and stop the experiment.
+
 ## Requirements
 
 - Rust stable toolchain with `cargo` (<https://rustup.rs>)
@@ -482,8 +525,9 @@ editing; policy drafts, publish and rollback with `observe` or challenge rules;
 server-authoritative challenge sessions, atomic completion, signed clearance
 cookies, Guard interstitial verification and accessible text-only controls;
 read-only Events, Incidents, Audit, Traffic, rate-limit, decoy, storage,
-security and settings views; backend health endpoints and Guard metrics;
-summary alias for metrics; the Node installer CLI.
+security and settings views; an experimental standalone synthetic decoy lab;
+backend health endpoints and Guard metrics; summary alias for metrics; the Node
+installer CLI.
 
 **Not implemented yet:** Guard traffic throttling, decoy routing, backup
 automation, master-key rotation, PostgreSQL, post-quantum

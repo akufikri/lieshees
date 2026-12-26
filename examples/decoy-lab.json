@@ -1,0 +1,15 @@
+{
+  "bind": "127.0.0.1:18090",
+  "hostname": "decoy.test",
+  "enabled": true,
+  "session_ttl_secs": 60,
+  "max_sessions": 8,
+  "max_requests_per_session": 16,
+  "max_concurrent_requests": 4,
+  "max_body_bytes": 8192,
+  "request_timeout_ms": 2000,
+  "telemetry": {
+    "url": "http://127.0.0.1:8081/internal/telemetry/events",
+    "token_path": "cache/decoy-lab.token"
+  }
+}
