@@ -224,7 +224,9 @@ fn encode_path_segment(segment: &[u8], out: &mut String) {
 
 /// Match an absolute request path against a route-scope pattern after
 /// canonicalizing it. `*` matches any sequence of characters, matching is ASCII
-/// case-insensitive, and query strings are ignored.
+/// case-insensitive, and query strings are ignored. A trailing `/*` wildcard
+/// also matches the bare prefix itself (`/protected/*` matches `/protected`,
+/// `/protected/`, and `/protected/dashboard`).
 pub fn path_matches(pattern: &str, request_path: &str) -> bool {
     if validate_scope_pattern(pattern).is_err() {
         return false;
@@ -232,7 +234,12 @@ pub fn path_matches(pattern: &str, request_path: &str) -> bool {
     let Ok(path) = canonicalize_request_path(request_path) else {
         return false;
     };
-    glob_match(pattern.as_bytes(), path.as_bytes())
+    if glob_match(pattern.as_bytes(), path.as_bytes()) {
+        return true;
+    }
+    pattern
+        .strip_suffix("/*")
+        .is_some_and(|base| base.eq_ignore_ascii_case(&path))
 }
 
 fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
@@ -1300,7 +1307,11 @@ mod tests {
         assert!(path_matches("/protected/*", "/protected%2fapi%2fsecret"));
         assert!(path_matches("/protected/*", "/PROTECTED/dashboard"));
         assert!(path_matches("/protected/*", "/protected/action?x=1"));
+        assert!(path_matches("/protected/*", "/protected"));
+        assert!(path_matches("/protected/*", "/protected/"));
+        assert!(path_matches("/protected/*", "/PROTECTED"));
         assert!(!path_matches("/protected/*", "/protectedx"));
+        assert!(!path_matches("/protected/*", "/protectedx/action"));
         assert!(is_static_asset_path("/static/./app.js"));
         assert!(is_static_asset_path("/foo/%2e%2e/static/app.js"));
         assert!(!is_static_asset_path("/static/../protected/dashboard"));
@@ -1315,8 +1326,12 @@ mod tests {
         assert!(path_matches("/checkout/*", "/checkout/a/b"));
         assert!(path_matches("/login", "/login?next=/"));
         assert!(path_matches("/*", "/"));
-        assert!(!path_matches("/checkout/*", "/checkout"));
+        assert!(path_matches("/checkout/*", "/checkout"));
+        assert!(path_matches("/checkout/*", "/checkout/"));
+        assert!(path_matches("/checkout/*", "/checkout/cart"));
+        assert!(!path_matches("/checkout/*", "/checkoutx"));
         assert!(!path_matches("/login", "/login2"));
+        assert!(!path_matches("/checkout", "/checkout/"));
         for bad in [
             "",
             "relative",

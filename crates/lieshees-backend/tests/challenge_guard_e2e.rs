@@ -312,6 +312,12 @@ async fn guard_trigger_clearance_interstitial_and_backend_failure_modes() {
         "/protected%5caction",
         "/./protected/action?x=1",
         "/PROTECTED/action",
+        "/protected",
+        "/protected/",
+        "/protected/dashboard",
+        "/protected?x=1",
+        "/./protected",
+        "/PROTECTED",
     ] {
         let raw = raw_guard_get(guard_public, &host_header, variant).await;
         assert!(

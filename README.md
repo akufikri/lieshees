@@ -254,7 +254,10 @@ or a rule-triggered `challenge` document:
   request's bounded static risk meets the optional threshold (non-GET/HEAD
   methods +0.4, missing `Accept` +0.3, missing `User-Agent` +0.3; clean browser
   GET traffic scores 0). A blank threshold triggers on any matched route.
-  `always` challenges every matched route.
+  `always` challenges every matched route. A route scope ending in `/*` covers
+  both the bare prefix and its subtree: `/protected/*` matches `/protected`,
+  `/protected/`, and `/protected/dashboard` (as well as query variants such as
+  `/protected?x=1`).
 - **Path canonicalization:** Guard and the challenge backend canonicalize the
   request path before scope matching, exemption checks, clearance validation
   and upstream forwarding. Dot segments (`.`/`..`), percent-encoded separators
