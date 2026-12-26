@@ -85,7 +85,15 @@ impl Event {
             || self.duration_ms.is_some_and(|v| v < 0)
             || !matches!(
                 self.outcome.as_str(),
-                "upstream" | "challenge" | "rejected" | "upstream_error"
+                "upstream"
+                    | "challenge"
+                    | "rejected"
+                    | "upstream_error"
+                    | "decoy_page"
+                    | "decoy_api"
+                    | "decoy_not_found"
+                    | "decoy_not_allowed"
+                    | "decoy_limited"
             )
             || self.snapshot_version < 0
         {

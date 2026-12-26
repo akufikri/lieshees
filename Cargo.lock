@@ -1326,6 +1326,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "lieshees-decoy-lab"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "http",
+ "lieshees-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "lieshees-guard"
 version = "0.1.0"
 dependencies = [

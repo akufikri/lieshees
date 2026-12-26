@@ -36,6 +36,9 @@ All notable changes to Lieshees are documented here.
 
 ### Added
 
+- Added an experimental standalone synthetic decoy lab with loopback-only
+  binding, `.test` host isolation, disabled mode, bounded sessions and requests,
+  and fixed interaction telemetry labels (#17).
 - Added an optional bounded local Guard telemetry spool with retry after restart;
   the launcher enables it when telemetry is enabled (#48).
 - Added opt-in local Guard request telemetry with a bounded in-memory queue,

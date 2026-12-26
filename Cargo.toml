@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/lieshees-core", "crates/lieshees-guard", "crates/lieshees-backend"]
+members = ["crates/lieshees-core", "crates/lieshees-guard", "crates/lieshees-backend", "crates/lieshees-decoy-lab"]
 
 [workspace.package]
 version = "0.1.0"
