@@ -120,19 +120,118 @@ pub fn validate_scope_pattern(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Match an absolute request path against a route-scope pattern. `*` matches
-/// any sequence of characters; query strings are ignored.
+/// Canonicalize a request path for policy matching and upstream forwarding.
+/// Query strings and fragments are ignored; percent-encoded bytes are decoded,
+/// backslashes become separators, duplicate separators collapse, and `.`/`..`
+/// segments resolve with a trailing slash preserved for directory paths.
+pub fn canonicalize_request_path(request_path: &str) -> Result<String, String> {
+    let raw = request_path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(request_path);
+    if !raw.starts_with('/') {
+        return Err("request path must start with '/'".into());
+    }
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
+                let byte = (hi << 4) | lo;
+                decoded.push(if byte == b'\\' { b'/' } else { byte });
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(if bytes[i] == b'\\' { b'/' } else { bytes[i] });
+        i += 1;
+    }
+    let mut stack: Vec<&[u8]> = Vec::new();
+    let mut trailing_slash = false;
+    for segment in decoded.split(|&b| b == b'/') {
+        match segment {
+            b"" => {}
+            b"." => trailing_slash = true,
+            b".." => {
+                stack.pop();
+                trailing_slash = true;
+            }
+            _ => {
+                stack.push(segment);
+                trailing_slash = false;
+            }
+        }
+    }
+    if decoded.ends_with(b"/") {
+        trailing_slash = true;
+    }
+    let mut out = String::with_capacity(decoded.len() + 1);
+    out.push('/');
+    for (index, segment) in stack.iter().enumerate() {
+        if index > 0 {
+            out.push('/');
+        }
+        encode_path_segment(segment, &mut out);
+    }
+    if trailing_slash && !stack.is_empty() {
+        out.push('/');
+    }
+    Ok(out)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_path_segment(segment: &[u8], out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &byte in segment {
+        if byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            )
+        {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+}
+
+/// Match an absolute request path against a route-scope pattern after
+/// canonicalizing it. `*` matches any sequence of characters, matching is ASCII
+/// case-insensitive, and query strings are ignored.
 pub fn path_matches(pattern: &str, request_path: &str) -> bool {
     if validate_scope_pattern(pattern).is_err() {
         return false;
     }
-    let path = request_path
-        .split_once(['?', '#'])
-        .map(|(path, _)| path)
-        .unwrap_or(request_path);
-    if !path.starts_with('/') {
+    let Ok(path) = canonicalize_request_path(request_path) else {
         return false;
-    }
+    };
     glob_match(pattern.as_bytes(), path.as_bytes())
 }
 
@@ -145,7 +244,7 @@ fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
             star = Some(pi);
             pi += 1;
             star_match = ti;
-        } else if pi < pattern.len() && pattern[pi] == text[ti] {
+        } else if pi < pattern.len() && pattern[pi].eq_ignore_ascii_case(&text[ti]) {
             pi += 1;
             ti += 1;
         } else if let Some(star_index) = star {
@@ -163,17 +262,21 @@ fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
 }
 
 pub fn is_challenge_api_path(path: &str) -> bool {
-    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let Ok(path) = canonicalize_request_path(path) else {
+        return false;
+    };
     path == "/api/v1/challenge" || path.starts_with("/api/v1/challenge/")
 }
 
 /// Static/runtime assets are exempt by default to prevent challenge loops.
 pub fn is_static_asset_path(path: &str) -> bool {
-    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let Ok(path) = canonicalize_request_path(path) else {
+        return false;
+    };
     if path == "/favicon.ico" || path.starts_with("/.well-known/") {
         return true;
     }
-    let segment = path.rsplit('/').next().unwrap_or(path);
+    let segment = path.rsplit('/').next().unwrap_or(&path);
     let Some((_, extension)) = segment.rsplit_once('.') else {
         return false;
     };
@@ -1156,6 +1259,55 @@ mod tests {
         "#.......#E#",
         "###########",
     ];
+
+    #[test]
+    fn canonicalizes_request_paths_for_scope_matching() {
+        for (raw, want) in [
+            ("/./protected/dashboard", "/protected/dashboard"),
+            ("/foo/../protected/dashboard", "/protected/dashboard"),
+            ("/protected\\dashboard", "/protected/dashboard"),
+            ("/%2e/protected/api/secret", "/protected/api/secret"),
+            ("/../protected/api/secret", "/protected/api/secret"),
+            ("/static/../protected/dashboard", "/protected/dashboard"),
+            ("/static/%2e%2e/protected/dashboard", "/protected/dashboard"),
+            (
+                "/.well-known/../protected/dashboard",
+                "/protected/dashboard",
+            ),
+            ("/login/../protected/dashboard", "/protected/dashboard"),
+            ("/api/../protected/dashboard", "/protected/dashboard"),
+            ("/protected%2Fapi%2Fsecret", "/protected/api/secret"),
+            ("/%70rotected/dashboard", "/protected/dashboard"),
+            ("//protected//dashboard", "/protected/dashboard"),
+            ("/protected/dashboard/", "/protected/dashboard/"),
+            ("/protected/a/..", "/protected/"),
+            ("/protected/.", "/protected/"),
+            ("/foo?x=/bar#z", "/foo"),
+            ("/%252e/protected", "/%252e/protected"),
+            ("/bad%ZZ", "/bad%25ZZ"),
+        ] {
+            assert_eq!(canonicalize_request_path(raw).unwrap(), want, "{raw}");
+            assert_eq!(
+                canonicalize_request_path(want).unwrap(),
+                want,
+                "idempotent {want}"
+            );
+        }
+        assert!(canonicalize_request_path("relative").is_err());
+        assert!(path_matches("/protected/*", "/./protected/dashboard"));
+        assert!(path_matches("/protected/*", "/protected\\dashboard"));
+        assert!(path_matches("/protected/*", "/%2e/protected/api/secret"));
+        assert!(path_matches("/protected/*", "/protected%2fapi%2fsecret"));
+        assert!(path_matches("/protected/*", "/PROTECTED/dashboard"));
+        assert!(path_matches("/protected/*", "/protected/action?x=1"));
+        assert!(!path_matches("/protected/*", "/protectedx"));
+        assert!(is_static_asset_path("/static/./app.js"));
+        assert!(is_static_asset_path("/foo/%2e%2e/static/app.js"));
+        assert!(!is_static_asset_path("/static/../protected/dashboard"));
+        assert!(is_challenge_api_path("/./api/v1/challenge/sessions"));
+        assert!(is_challenge_api_path("/foo/../api/v1/challenge/sessions"));
+        assert!(!is_challenge_api_path("/api/v1/challenge/../metrics"));
+    }
 
     #[test]
     fn path_scopes_match_and_validate() {
