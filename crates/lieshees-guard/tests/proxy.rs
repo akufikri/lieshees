@@ -10,7 +10,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use lieshees_guard::{start, GuardConfig, GuardError, TlsFiles};
+use lieshees_guard::{start, GuardConfig, GuardError, SecurityHeadersConfig, TlsFiles};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -127,6 +127,7 @@ fn config(snapshot_path: PathBuf, tls: Option<TlsFiles>) -> GuardConfig {
         telemetry_url: None,
         telemetry_token_path: None,
         telemetry_spool_path: None,
+        security_headers: SecurityHeadersConfig::default(),
     }
 }
 
@@ -528,15 +529,20 @@ async fn terminates_tls_and_binds_sni_to_host() {
         1,
         &[("a.test", upstream_a.addr), ("b.test", upstream_b.addr)],
     );
-    let guard = start(config(
+    let mut guard_config = config(
         snapshot_path,
         Some(TlsFiles {
             cert_path,
             key_path,
         }),
-    ))
-    .await
-    .unwrap();
+    );
+    guard_config.security_headers = SecurityHeadersConfig {
+        enabled: true,
+        hsts_max_age_secs: 31_536_000,
+        hsts_include_subdomains: true,
+        permissions_policy: None,
+    };
+    let guard = start(guard_config).await.unwrap();
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert_der).unwrap();
@@ -552,6 +558,10 @@ async fn terminates_tls_and_binds_sni_to_host() {
         .await
         .unwrap();
     assert_eq!(response_a.status, 200, "headers: {}", response_a.head);
+    let lower_head = response_a.head.to_ascii_lowercase();
+    assert!(lower_head.contains("strict-transport-security: max-age=31536000; includesubdomains"));
+    assert!(lower_head.contains("x-content-type-options: nosniff"));
+    assert!(lower_head.contains("referrer-policy: strict-origin-when-cross-origin"));
     assert!(
         response_a.body.starts_with("upstream-a|"),
         "{}",
@@ -590,6 +600,33 @@ async fn terminates_tls_and_binds_sni_to_host() {
     );
     assert_eq!(upstream_a.hits.load(Ordering::SeqCst), hits_a);
     assert_eq!(upstream_b.hits.load(Ordering::SeqCst), hits_b);
+
+    guard.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn baseline_security_headers_apply_but_never_hsts_on_plain_http() {
+    let tmp = TempDir::new();
+    let upstream = spawn_echo_upstream("upstream-a").await;
+    let snapshot_path = tmp.path().join("snapshot.json");
+    write_snapshot(&snapshot_path, 1, &[("a.test", upstream.addr)]);
+    let mut guard_config = config(snapshot_path, None);
+    guard_config.security_headers = SecurityHeadersConfig {
+        enabled: true,
+        hsts_max_age_secs: 31_536_000,
+        hsts_include_subdomains: true,
+        permissions_policy: Some("camera=(), microphone=()".into()),
+    };
+    let guard = start(guard_config).await.unwrap();
+
+    let response = raw_http(guard.public_addr(), &get_request("a.test", "/")).await;
+    assert_eq!(response.status, 200, "headers: {}", response.head);
+    let lower_head = response.head.to_ascii_lowercase();
+    assert!(lower_head.contains("x-content-type-options: nosniff"));
+    assert!(lower_head.contains("referrer-policy: strict-origin-when-cross-origin"));
+    assert!(lower_head.contains("permissions-policy: camera=(), microphone=()"));
+    assert!(!lower_head.contains("strict-transport-security"));
+    assert_eq!(lower_head.matches("x-content-type-options:").count(), 1);
 
     guard.shutdown().await.unwrap();
 }

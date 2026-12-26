@@ -12,5 +12,10 @@
   "snapshot_poll_ms": 1000,
   "shutdown_grace_ms": 10000,
   "challenge_backend_url": "http://127.0.0.1:8081",
-  "challenge_frame_ancestors": []
+  "challenge_frame_ancestors": [],
+  "security_headers": {
+    "enabled": false,
+    "hsts_max_age_secs": 0,
+    "hsts_include_subdomains": false
+  }
 }

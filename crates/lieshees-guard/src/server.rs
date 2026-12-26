@@ -41,7 +41,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-use crate::config::{ConfigError, GuardConfig, TlsFiles};
+use crate::config::{ConfigError, GuardConfig, SecurityHeadersConfig, TlsFiles};
 use crate::telemetry::{Event, Sender as TelemetrySender, Telemetry};
 
 type ProxyBody = UnsyncBoxBody<Bytes, std::io::Error>;
@@ -1157,10 +1157,18 @@ fn challenge_page_response(state: &GuardState, status: StatusCode) -> Response<P
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
     if state.config.tls.is_some() {
-        headers.insert(
-            "strict-transport-security",
-            HeaderValue::from_static("max-age=15552000"),
-        );
+        let hsts = if state.config.security_headers.enabled
+            && state.config.security_headers.hsts_max_age_secs > 0
+        {
+            baseline_security_headers(true, &state.config.security_headers)
+                .into_iter()
+                .find(|(name, _)| name.as_str() == "strict-transport-security")
+                .map(|(_, value)| value)
+                .unwrap_or_else(|| HeaderValue::from_static("max-age=15552000"))
+        } else {
+            HeaderValue::from_static("max-age=15552000")
+        };
+        headers.insert("strict-transport-security", hsts);
     }
     headers.insert(
         CONTENT_LENGTH,
@@ -1264,6 +1272,11 @@ async fn forward_challenge_api(
     let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
     *response.status_mut() = rparts.status;
     *response.version_mut() = Version::HTTP_11;
+    apply_baseline_security_headers(
+        &mut resp_headers,
+        state.config.tls.is_some(),
+        &state.config.security_headers,
+    );
     *response.headers_mut() = resp_headers;
     Ok(response)
 }
@@ -1354,6 +1367,11 @@ async fn forward_request(
     let mut response = Response::new(rbody.map_err(std::io::Error::other).boxed_unsync());
     *response.status_mut() = rparts.status;
     *response.version_mut() = Version::HTTP_11;
+    apply_baseline_security_headers(
+        &mut resp_headers,
+        state.config.tls.is_some(),
+        &state.config.security_headers,
+    );
     *response.headers_mut() = resp_headers;
     Ok(response)
 }

@@ -278,6 +278,17 @@ be valid, unexpired and contain the host and upstream you intend to test:
 cargo run --bin lieshees-guard -- --config examples/guard.json
 ```
 
+Optional baseline security headers for proxied responses are controlled by
+`security_headers` and are disabled by default. When enabled, Guard adds
+`X-Content-Type-Options: nosniff` and
+`Referrer-Policy: strict-origin-when-cross-origin` only when the upstream
+response does not already set them, plus an optional configured
+`Permissions-Policy`. Guard never overrides upstream CSP or authentication
+headers. `Strict-Transport-Security` is emitted only when Guard is serving TLS
+and `hsts_max_age_secs > 0`; configuring `hsts_include_subdomains` requires
+`hsts_max_age_secs > 0` and should be enabled only after every subdomain is
+HTTPS-ready. Plain-HTTP deployments never receive HSTS.
+
 ### Dashboard
 
 The Next.js dashboard lives at the repository root and exports static files to
