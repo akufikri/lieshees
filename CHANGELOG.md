@@ -18,6 +18,9 @@ All notable changes to Lieshees are documented here.
 
 ### Changed
 
+- Added README ARTEX pentest evidence with a Mermaid comparison graph, both
+  before/after examples, a metrics table, and committed raw artifacts under
+  `assets/evidence/artex/` (#44).
 - Made challenge static/runtime exemptions configurable via backend
   `challenge_exemptions` (`extensions` and `paths` bounded allowlists),
   serialized into the Guard snapshot and enforced by both Guard and challenge

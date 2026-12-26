@@ -1,0 +1,11 @@
+{
+  "window": {
+    "start": "2026-12-26T04:17:39",
+    "end": "2026-12-26T04:21:18"
+  },
+  "requests": 70,
+  "protected_200": 11,
+  "protected_403": 0,
+  "status_200": 28,
+  "first_protected_200": "2026-12-26T04:18:49.440Z GET /protected/dashboard status=200"
+}
