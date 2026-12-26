@@ -19,7 +19,9 @@
     "logs": "node bin/lieshees.mjs logs",
     "lieshees": "node bin/lieshees.mjs",
     "lint": "eslint",
-    "test:cli": "node --test tests/lieshees-cli.test.mjs"
+    "release:checksums": "node bin/release-checksums.mjs",
+    "test:cli": "node --test tests/lieshees-cli.test.mjs",
+    "test:release": "node --test tests/release-checksums.test.mjs"
   },
   "bin": {
     "lieshees": "./bin/lieshees.mjs"

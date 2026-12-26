@@ -228,6 +228,38 @@ LIESHEES_PROFILE=release pnpm lieshees build
 LIESHEES_PROFILE=release pnpm start
 ```
 
+### Release integrity
+
+Current and earlier source releases, including v0.2.0, are not published with
+signed checksums or provenance attestations. Treat GitHub-generated source
+archives as convenience snapshots and verify the tag commit against the
+repository.
+
+For a future release, place the chosen artifacts (source archives, locally
+built binaries, or both) as regular files in a clean directory, then generate
+and verify a deterministic manifest:
+
+```bash
+pnpm release:checksums generate dist/release-0.3.0
+pnpm release:checksums verify dist/release-0.3.0/SHA256SUMS
+```
+
+`generate` writes `SHA256SUMS` sorted by filename and excludes the manifest,
+common signature names, and `.DS_Store`. `verify` fails on missing or tampered
+files, symlinks, malformed lines, duplicate paths and path traversal. The
+manifest's checksums provide integrity only; authenticity requires a published
+signature and a trusted public-key fingerprint.
+
+The release operator should sign `SHA256SUMS` with an offline, password-protected
+release key (for example `gpg --armor --detach-sign --output SHA256SUMS.asc
+SHA256SUMS`) and publish the manifest and detached signature with the release.
+Never commit private keys or secret release material. Keep the public-key
+fingerprint in release notes and `SECURITY.md`; rotate with overlap and revoke a
+compromised key publicly before signing future releases. Verification is
+`gpg --verify SHA256SUMS.asc SHA256SUMS` followed by
+`pnpm release:checksums verify SHA256SUMS`. Run `pnpm test:release` to exercise
+the missing/tampered/unsafe manifest negative cases.
+
 ## Manual setup
 
 The installer CLI automates these steps, but each component can be run directly
