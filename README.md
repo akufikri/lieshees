@@ -20,6 +20,8 @@ visibility. It is designed for self-hosted environments where an operator wants
 a reviewable gateway, local SQLite storage, and an honest view of what is and
 is not implemented.
 
+Project landing page: [akufikri.github.io/lieshees](https://akufikri.github.io/lieshees/).
+
 ## Contents
 
 - [Interface preview](#interface-preview)

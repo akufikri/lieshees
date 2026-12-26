@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lieshees — Self-hosted web defense</title><meta name="description" content="See how Lieshees Guard routes web requests, records optional local telemetry and applies controls on your infrastructure."><link rel="icon" href="lieshees-logo.svg" type="image/svg+xml"><link rel="stylesheet" href="tailwind.css"><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<body id="top">
+<header class="relative overflow-hidden flex flex-col justify-between">
+<canvas id="sky" aria-hidden="true"></canvas>
+<nav class="relative flex items-center justify-between"><a class="brand flex items-center gap-2" href="#top"><img class="logo" src="lieshees-logo.svg" width="32" height="32" alt="">Lieshees</a>
+<div id="links" class="flex gap-8"><a href="#about">Overview</a><a href="#guard">Guard</a><a href="#flow">Request flow</a><a href="#docs">Docs</a></div>
+<div class="flex items-center gap-4"><button id="menu" aria-expanded="false" aria-controls="links">Menu</button><a class="paper" href="https://github.com/akufikri/lieshees">GitHub ↗</a></div></nav>
+<div class="meta flex justify-between"><p>Self-hosted web defense<br>for websites and APIs</p><p class="text-right">Rust / SQLite<br>Local telemetry</p></div>
+<div class="relative endrow flex items-end justify-between"><h1>Guard your<br>web traffic</h1><div class="cta"><a class="paper" href="https://github.com/akufikri/lieshees#quick-start">Get started <span>↗</span></a></div></div>
+</header>
+<main>
+<section id="about"><h2 class="sr-only">Overview</h2><p class="lead">Lieshees sits between visitors and your websites. Run it on your own server to route requests, spot unusual activity and decide how each domain responds.</p>
+<canvas id="wave" aria-hidden="true"></canvas></section>
+<section id="guard" class="pad"><h2>Inside Guard</h2><div class="structure grid gap-6 md:grid-cols-4">
+<p>One gateway for multiple domains. Follow a request from the public web to your application.</p>
+<article><span>01</span><h3>Domain routing</h3><p>Map each hostname to its own upstream. Guard checks the host before it forwards a request to your application.</p></article>
+<canvas id="portrait" aria-hidden="true"></canvas>
+<article><span>02</span><h3>Local telemetry</h3><p>Turn on local records to review timing, outcomes and policy versions. Request bodies, cookies and IP addresses stay out of these records.</p></article></div></section>
+<section id="flow" class="pad"><div class="flex items-center justify-between"><h2>Request flow</h2><div class="flex gap-3 items-center"><button id="prev" aria-label="Previous example">←</button><button id="next" aria-label="Next example">→</button></div></div>
+<div class="show grid gap-8 md:grid-cols-3"><div class="flex flex-col items-start" aria-live="polite"><small id="count"></small><h3 id="scene"></h3><p id="detail"></p><a class="paper" id="read">Read the docs ↗</a></div><canvas id="land" class="md:col-span-2" aria-hidden="true"></canvas></div></section>
+<section class="pad" id="docs"><h2>Field guide</h2><div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+<a href="#quick-start"><canvas></canvas>Quick start ↗<p>Run Lieshees locally.</p></a>
+<a href="#architecture"><canvas></canvas>Architecture ↗<p>Trace the path through Guard.</p></a>
+<a href="#experimental-decoy-lab"><canvas></canvas>Decoy lab ↗<p>Explore the isolated experiment.</p></a>
+<a href="#current-limits"><canvas></canvas>Current limits ↗<p>Check what’s ready to use.</p></a>
+</div></section></main>
+<footer class="flex justify-between items-center"><a class="brand flex gap-2 items-center" href="#top"><img class="logo" src="lieshees-logo.svg" width="32" height="32" alt="">Lieshees</a><a href="#top">Back to top ↑</a></footer></body></html>
