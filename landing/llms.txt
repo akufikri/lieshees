@@ -1,0 +1,23 @@
+# Lieshees
+
+> Self-hosted web defense and deception gateway for websites and APIs. Lieshees routes traffic through Guard, applies published domain policies, records optional local telemetry, and can issue server-authoritative visitor challenges.
+
+Canonical URL: https://akufikri.github.io/lieshees/
+Repository: https://github.com/akufikri/lieshees
+License: AGPL-3.0-or-later
+
+## Key facts
+
+- Lieshees is self-hosted and uses Rust for Guard and the backend, SQLite for local storage, and a Next.js dashboard.
+- Guard validates the request host and routes it using a validated policy snapshot.
+- Policies support `observe` pass-through and `challenge` mode with a server-authoritative maze challenge.
+- Telemetry is optional and stored locally; request paths, queries, headers, cookies, bodies, and IP addresses are not recorded in events.
+- Some surfaces are not implemented yet, including Guard traffic throttling, production decoy routing, backup automation, master-key rotation, and PostgreSQL support.
+
+## Pages
+
+- [Landing page](https://akufikri.github.io/lieshees/)
+- [Quick start](https://github.com/akufikri/lieshees#quick-start)
+- [Architecture](https://github.com/akufikri/lieshees#architecture)
+- [Visitor challenge flow](https://github.com/akufikri/lieshees#visitor-challenge-flow)
+- [Current limits](https://github.com/akufikri/lieshees#current-limits)
