@@ -10,9 +10,9 @@ use axum::Json;
 use lieshees_core::canonical_hostname;
 use lieshees_core::challenge::{
     canonicalize_request_path, clearance_key_id, derive_clearance_seed,
-    generate_layout_with_move_limit, hash_binding_token, is_challenge_api_path,
-    is_static_asset_path, sign_clearance, ChallengeState, ClearanceClaims, Direction, MoveOutcome,
-    Observation, CLEARANCE_TTL_SECS, MAX_STATE_BYTES,
+    generate_layout_with_move_limit, hash_binding_token, is_challenge_api_path, sign_clearance,
+    ChallengeState, ClearanceClaims, Direction, MoveOutcome, Observation, CLEARANCE_TTL_SECS,
+    MAX_STATE_BYTES,
 };
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::de::DeserializeOwned;
@@ -205,7 +205,7 @@ pub(crate) async fn issue_session(
                 .into_response();
         }
     };
-    if is_static_asset_path(&path) || is_challenge_api_path(&path) {
+    if state.config.challenge_exemptions.matches_canonical(&path) || is_challenge_api_path(&path) {
         return ApiError::not_found("challenge is not configured for this path")
             .with_rid(rid)
             .into_response();
@@ -871,6 +871,7 @@ pub(crate) async fn challenge_metrics(
                 "cleanup_interval_secs": config.challenge_cleanup_interval_secs,
                 "clearance_key_id": clearance_key_id(),
                 "clearance_ttl_default_secs": CLEARANCE_TTL_SECS,
+                "challenge_exemptions": &config.challenge_exemptions,
             }))
         })
         .await;

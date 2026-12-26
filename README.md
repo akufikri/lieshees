@@ -286,11 +286,22 @@ or a rule-triggered `challenge` document:
   cookies are stripped before requests reach the protected upstream. A valid
   clearance is reusable by the same browser binding until its short TTL and
   does not bypass application authentication/authorization.
+- **Exemptions:** `challenge_exemptions` in backend config (copied into the
+  Guard snapshot and enforced identically by Guard and challenge issuance) has
+  two bounded allowlists: `extensions` (default: `css`, `js`, `mjs`, `map`,
+  `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `woff`, `woff2`,
+  `ttf`, `otf`, `eot`, `mp4`, `webm`; max 64 lowercase entries) and `paths`
+  (default `/favicon.ico` and `/.well-known/acme-challenge/*`; max 32 route
+  patterns such as `/assets/*`). `/.well-known/*` is not broadly exempt by
+  default; add app-association paths explicitly. The challenge API and inline
+  interstitial remain always exempt to prevent loops. Entries are matched
+  after path canonicalization and bypass the challenge for every matching
+  route, so never place protected content under an exempt path/extension; set
+  `"extensions": []` and `"paths": []` to disable the allowlists.
 - **Accessibility:** the Guard interstitial renders the server observation and
   exposes labelled N/W/E/S buttons, keyboard arrows, visible focus,
   reduced-motion support and a text-only mode using the same API endpoints,
-  TTL, invalid attempts, single-use consumption and move caps. Static/runtime
-  assets are exempt by default to avoid challenge loops.
+  TTL, invalid attempts, single-use consumption and move caps.
 - **Guard configuration:** `challenge_backend_url` points Guard's public
   `/api/v1/challenge/*` proxy at the backend; `challenge_frame_ancestors`
   lists allowed iframe parent origins for embedding. Same-origin/first-party

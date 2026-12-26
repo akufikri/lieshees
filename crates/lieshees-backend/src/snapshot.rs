@@ -73,6 +73,7 @@ pub struct SnapshotDoc {
     pub expires_at: String,
     pub domains: Vec<SnapshotDomain>,
     pub clearance_keys: Vec<SnapshotClearanceKey>,
+    pub challenge_exemptions: lieshees_core::challenge::ChallengeExemptions,
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +178,7 @@ fn write_inner(
             algorithm: "Ed25519".to_owned(),
             public_key: lieshees_core::challenge::clearance_public_key_b64(clearance_seed),
         }],
+        challenge_exemptions: config.challenge_exemptions.clone(),
     };
     let json = serde_json::to_string(&doc)
         .map_err(|e| BackendError::Internal(format!("snapshot serialization failed: {e}")))?;
@@ -261,6 +263,7 @@ mod tests {
             challenge_issue_per_ip: 30,
             challenge_issue_window_secs: 60,
             challenge_cleanup_interval_secs: 60,
+            challenge_exemptions: lieshees_core::challenge::ChallengeExemptions::default(),
         }
     }
 
@@ -292,7 +295,11 @@ mod tests {
     #[test]
     fn skips_empty_domains_and_writes_valid_snapshot() {
         let dir = TempDir::new().unwrap();
-        let config = test_config(&dir);
+        let mut config = test_config(&dir);
+        config.challenge_exemptions = lieshees_core::challenge::ChallengeExemptions {
+            extensions: vec!["css".into()],
+            paths: vec!["/health/*".into()],
+        };
         let db = Db::open(&config.db_path).unwrap();
         let state = SnapshotState::default();
 
@@ -328,6 +335,14 @@ mod tests {
         assert_eq!(
             snapshot.upstream_for("app.example.test"),
             Some("http://127.0.0.1:3000")
+        );
+        assert_eq!(
+            snapshot.challenge_exemptions().extensions,
+            vec!["css".to_owned()]
+        );
+        assert_eq!(
+            snapshot.challenge_exemptions().paths,
+            vec!["/health/*".to_owned()]
         );
         let parsed_expiry = parse_ts(&written.expires_at).unwrap();
         assert!(parsed_expiry > now_utc());

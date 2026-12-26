@@ -112,7 +112,8 @@ Admin/API client -> Rust backend API -> SQLite
 - Domain ownership uses DNS TXT `_lieshees-verify.<hostname>` with a one-time
   token (expires after 24h). Publishing a policy for a verified domain marks it
   active and triggers snapshot publication.
-- Only `{"mode":"observe"}` policy behavior is currently implemented.
+- Policy documents support `observe` pass-through and `challenge` mode; see
+  the challenge rules below.
 
 ## Backend and auth rules
 
@@ -122,8 +123,13 @@ Admin/API client -> Rust backend API -> SQLite
   challenge options (`challenge_ttl_secs`, `clearance_ttl_secs`,
   `challenge_max_moves`, `challenge_max_invalid_attempts`,
   `challenge_issue_per_session`, `challenge_issue_per_ip`,
-  `challenge_issue_window_secs`, `challenge_cleanup_interval_secs`).
-  `static_dir` must exist before backend startup; build the dashboard first.
+  `challenge_issue_window_secs`, `challenge_cleanup_interval_secs`,
+  `challenge_exemptions` `{extensions, paths}`). `challenge_exemptions`
+  defaults to static/runtime extensions plus `/favicon.ico` and
+  `/.well-known/acme-challenge/*`; both lists are bounded allowlists (max 64
+  extensions, 32 path patterns), validated, copied into the Guard snapshot,
+  and enforced by Guard and challenge issuance. `static_dir` must exist before
+  backend startup; build the dashboard first.
 - Create an admin by piping one password line (minimum 12 characters) to
   `lieshees-backend create-admin --config <cfg> --username <name>`. TOTP secret
   and recovery codes are printed once. Do not create a second admin blindly.
@@ -148,7 +154,9 @@ Admin/API client -> Rust backend API -> SQLite
   Never log/return raw binding tokens, clearance tokens, seeds, full grids,
   answer paths, or accept a client `solved` proof.
 - Guard verifies clearance offline against snapshot keys (signature, host,
-  scope, expiry, binding, replay cache), serves the self-contained
+  scope, expiry, binding, replay cache), applies the snapshot's
+  `challenge_exemptions` allowlists after path canonicalization (the challenge
+  API is always exempt for the loop guard), serves the self-contained
   `challenge_page.html` interstitial (accessible text-only mode + buttons), and
   proxies `/api/v1/challenge/*` to `challenge_backend_url`. `challenge_frame_ancestors`
   controls CSP `frame-ancestors`; strip internal `x-lieshees-*` headers and

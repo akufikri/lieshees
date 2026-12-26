@@ -18,6 +18,8 @@ struct PolicySnapshotDoc {
     domains: Vec<DomainDoc>,
     #[serde(default)]
     clearance_keys: Vec<ClearanceKeyDoc>,
+    #[serde(default)]
+    challenge_exemptions: challenge::ChallengeExemptions,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -45,6 +47,7 @@ pub struct ValidatedSnapshot {
     routes: HashMap<String, String>,
     challenges: HashMap<String, challenge::ChallengeRule>,
     clearance_keys: HashMap<String, VerifyingKey>,
+    challenge_exemptions: challenge::ChallengeExemptions,
 }
 
 impl ValidatedSnapshot {
@@ -53,6 +56,9 @@ impl ValidatedSnapshot {
         if doc.version == 0 {
             return Err(SnapshotError::Invalid("version must be >= 1"));
         }
+        doc.challenge_exemptions
+            .validate()
+            .map_err(SnapshotError::Challenge)?;
         if doc.domains.is_empty() {
             return Err(SnapshotError::Invalid("domains must not be empty"));
         }
@@ -123,6 +129,7 @@ impl ValidatedSnapshot {
             routes,
             challenges,
             clearance_keys,
+            challenge_exemptions: doc.challenge_exemptions,
         })
     }
 
@@ -148,6 +155,10 @@ impl ValidatedSnapshot {
 
     pub fn clearance_keys(&self) -> &HashMap<String, VerifyingKey> {
         &self.clearance_keys
+    }
+
+    pub fn challenge_exemptions(&self) -> &challenge::ChallengeExemptions {
+        &self.challenge_exemptions
     }
 
     pub fn contains_host(&self, canonical_host: &str) -> bool {
@@ -349,6 +360,16 @@ mod tests {
         assert_eq!(snap.domain_count(), 1);
         assert_eq!(snap.upstream_for("a.test"), Some("http://127.0.0.1:9001"));
         assert_eq!(snap.upstream_for("b.test"), None);
+        assert_eq!(
+            snap.challenge_exemptions(),
+            &challenge::ChallengeExemptions::default()
+        );
+        let custom = r#"{"version":1,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001"}],"challenge_exemptions":{"extensions":["css"],"paths":["/health/*"]}}"#;
+        let snap = ValidatedSnapshot::parse(custom).unwrap();
+        assert_eq!(snap.challenge_exemptions().extensions, vec!["css"]);
+        assert_eq!(snap.challenge_exemptions().paths, vec!["/health/*"]);
+        let invalid = r#"{"version":1,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001"}],"challenge_exemptions":{"extensions":["js"],"paths":["relative"]}}"#;
+        assert!(ValidatedSnapshot::parse(invalid).is_err());
 
         for bad_upstream in [
             "ftp://127.0.0.1:9001",
