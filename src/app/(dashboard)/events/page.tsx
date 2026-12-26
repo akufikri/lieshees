@@ -74,17 +74,29 @@ function EventDetailSheet({
               {
                 label: "Domain",
                 value: (
-                  <code className="text-xs">{domainName(event.domain_id)}</code>
+                  <code className="text-xs">{event.domain_id ? domainName(event.domain_id) : event.hostname ?? "—"}</code>
                 ),
               },
               {
-                label: "Action",
-                value: event.action ? (
-                  <StatusBadge value={event.action} />
-                ) : (
-                  "No action"
-                ),
+                label: "Outcome",
+                value: event.outcome ? <StatusBadge value={event.outcome} /> : "—",
               },
+              {
+                label: "Action",
+                value: event.action ? <StatusBadge value={event.action} /> : "—",
+              },
+              { label: "Hostname", value: event.hostname ?? "—" },
+              { label: "Method", value: event.method ?? "—" },
+              { label: "Route", value: event.route_label ?? "—" },
+              {
+                label: "Status class",
+                value: event.status_class == null ? "—" : `${event.status_class}xx`,
+              },
+              {
+                label: "Duration",
+                value: event.duration_ms == null ? "—" : `${event.duration_ms} ms`,
+              },
+              { label: "Snapshot version", value: event.snapshot_version ?? "—" },
               {
                 label: "Risk",
                 value: formatDecimal(event.risk, 2),
@@ -136,15 +148,15 @@ export default function EventsPage() {
   const [detailEvent, setDetailEvent] = useState<EventItem | null>(null);
 
   const actionItems = useMemo(() => {
-    const values = new Set(list.items.map((event) => event.action ?? "none"));
+    const values = new Set(list.items.map((event) => event.outcome ?? event.action ?? "unknown"));
     return {
-      all: "All actions",
+      all: "All decisions",
       ...Object.fromEntries(
         Array.from(values)
           .sort()
           .map((value) => [
             value,
-            value === "none" ? "No action" : humanize(value),
+            humanize(value),
           ]),
       ),
     };
@@ -154,7 +166,7 @@ export default function EventsPage() {
     (event) =>
       (selectedDomainId === "all" || event.domain_id === selectedDomainId) &&
       (actionFilter === "all" ||
-        (event.action ?? "none") === actionFilter),
+        (event.outcome ?? event.action ?? "unknown") === actionFilter),
   );
 
   const columns: ColumnDef<EventItem>[] = [
@@ -170,7 +182,7 @@ export default function EventsPage() {
       header: "Domain",
       cell: ({ row }) => (
         <code className="text-xs">
-          {domainName(row.original.domain_id)}
+          {row.original.domain_id ? domainName(row.original.domain_id) : row.original.hostname ?? "—"}
         </code>
       ),
     },
@@ -184,14 +196,17 @@ export default function EventsPage() {
       ),
     },
     {
-      accessorKey: "action",
-      header: "Action",
-      cell: ({ row }) =>
-        row.original.action ? (
-          <StatusBadge value={row.original.action} />
+      id: "decision",
+      accessorFn: (event) => event.outcome ?? event.action ?? "unknown",
+      header: "Outcome / action",
+      cell: ({ getValue }) => {
+        const value = getValue<string>();
+        return value === "unknown" ? (
+          <span className="text-muted-foreground">Unknown</span>
         ) : (
-          <span className="text-muted-foreground">No action</span>
-        ),
+          <StatusBadge value={value} />
+        );
+      },
     },
     {
       accessorKey: "risk",
@@ -262,16 +277,11 @@ export default function EventsPage() {
       <PageHeader actions={actions} />
 
       <div className="grid gap-[18px]">
-        <Notice tone="info">
-          Event ingestion is not implemented by the backend yet. This view lists
-          stored events when present.
-        </Notice>
-
         <Panel contentClassName="p-0">
           <DataTable
             columns={columns}
             data={filtered}
-            searchPlaceholder="Search events by ID, domain, action or rule…"
+            searchPlaceholder="Search events by ID, domain, outcome, action or rule…"
             emptyMessage="No stored security events match the current scope."
             exportFilename="lieshees-events.csv"
             toolbar={
@@ -284,7 +294,7 @@ export default function EventsPage() {
               >
                 <SelectTrigger
                   size="sm"
-                  aria-label="Filter by action"
+                  aria-label="Filter by outcome or action"
                   className="h-8 w-[150px]"
                 >
                   <SelectValue />

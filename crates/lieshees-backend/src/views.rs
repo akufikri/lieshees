@@ -48,7 +48,7 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
         )?;
         let mut daily_stmt = conn.prepare(
             "SELECT substr(occurred_at, 1, 10) AS day, COUNT(*),
-                    COALESCE(AVG(risk), 0.0), COALESCE(MAX(risk), 0.0)
+                    AVG(risk), MAX(risk)
              FROM events
              WHERE occurred_at >= ?1
              GROUP BY day
@@ -59,16 +59,16 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
                 Ok(json!({
                     "date": row.get::<_, String>(0)?,
                     "events": row.get::<_, i64>(1)?,
-                    "avg_risk": row.get::<_, f64>(2)?,
-                    "max_risk": row.get::<_, f64>(3)?,
+                    "avg_risk": row.get::<_, Option<f64>>(2)?,
+                    "max_risk": row.get::<_, Option<f64>>(3)?,
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut action_stmt = conn.prepare(
-            "SELECT COALESCE(action, 'none') AS action, COUNT(*)
+            "SELECT COALESCE(outcome, action, 'unknown') AS decision, COUNT(*)
              FROM events
              WHERE occurred_at >= ?1
-             GROUP BY action
+             GROUP BY decision
              ORDER BY COUNT(*) DESC
              LIMIT 20",
         )?;
@@ -81,7 +81,8 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut recent_stmt = conn.prepare(
-            "SELECT id, domain_id, occurred_at, rule_ids, action, risk, metadata, incident_id
+            "SELECT id, domain_id, occurred_at, rule_ids, action, risk, metadata, incident_id,
+                    hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version
              FROM events
              WHERE occurred_at >= ?1
              ORDER BY occurred_at DESC
@@ -100,6 +101,13 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
                     "risk": row.get::<_, Option<f64>>(5)?,
                     "metadata": parse_json_or_raw(metadata),
                     "incident_id": row.get::<_, Option<String>>(7)?,
+                    "hostname": row.get::<_, Option<String>>(8)?,
+                    "method": row.get::<_, Option<String>>(9)?,
+                    "route_label": row.get::<_, Option<String>>(10)?,
+                    "status_class": row.get::<_, Option<i64>>(11)?,
+                    "duration_ms": row.get::<_, Option<i64>>(12)?,
+                    "outcome": row.get::<_, Option<String>>(13)?,
+                    "snapshot_version": row.get::<_, Option<i64>>(14)?,
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

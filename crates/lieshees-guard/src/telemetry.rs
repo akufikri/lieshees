@@ -169,6 +169,136 @@ mod tests {
         assert!(value["duration_ms"].is_null());
     }
 
+    async fn isolation_case(ambiguous_first: bool, fail_valid: bool, capacity: bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/internal/telemetry/events",
+            listener.local_addr().unwrap()
+        );
+        let (telemetry, sender) = configured(&url);
+        let valid = event();
+        let valid_id = valid.id.clone();
+        let mut stale = event();
+        stale.hostname = "stale.example.com".into();
+        let stale_id = stale.id.clone();
+        telemetry.enqueue(valid);
+        telemetry.enqueue(stale);
+        let metrics = telemetry.metrics.clone();
+        drop(telemetry);
+
+        let server = tokio::spawn(async move {
+            let mut batches = Vec::new();
+            let requests = 3 + usize::from(ambiguous_first) + 2 * usize::from(fail_valid);
+            for index in 0..requests {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut data = Vec::new();
+                let mut buf = [0; 4096];
+                let body = loop {
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert_ne!(n, 0);
+                    data.extend_from_slice(&buf[..n]);
+                    if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&data[..end]);
+                        let length: usize = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse().unwrap())
+                            })
+                            .unwrap();
+                        if data.len() >= end + 4 + length {
+                            break serde_json::from_slice::<serde_json::Value>(
+                                &data[end + 4..end + 4 + length],
+                            )
+                            .unwrap();
+                        }
+                    }
+                };
+                let events = body["events"].as_array().unwrap();
+                let contains_stale = events.iter().any(|e| e["hostname"] == "stale.example.com");
+                let response = if (ambiguous_first && index == 0) || (fail_valid && !contains_stale)
+                {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                } else if contains_stale {
+                    if capacity {
+                        "HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_owned()
+                    } else {
+                        "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+                    }
+                } else {
+                    let payload = format!("{{\"accepted\":{}}}", events.len());
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
+                    )
+                };
+                batches.push(
+                    events
+                        .iter()
+                        .map(|e| e["id"].as_str().unwrap().to_owned())
+                        .collect::<Vec<_>>(),
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            batches
+        });
+        let (_shutdown, rx) = watch::channel(false);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            sender.run(crate::server::build_http_client().unwrap(), rx),
+        )
+        .await
+        .unwrap();
+        let batches = server.await.unwrap();
+        assert_eq!(batches[0], vec![valid_id.clone(), stale_id.clone()]);
+        if ambiguous_first {
+            assert_eq!(batches[0], batches[1]);
+        }
+        assert!(batches
+            .iter()
+            .skip(1)
+            .any(|batch| batch.as_slice() == std::slice::from_ref(&valid_id)));
+        assert!(batches
+            .iter()
+            .skip(1)
+            .any(|batch| batch.as_slice() == std::slice::from_ref(&stale_id)));
+        assert_eq!(
+            metrics.accepted.load(Ordering::Relaxed),
+            u64::from(!fail_valid)
+        );
+        assert_eq!(
+            metrics.lost.load(Ordering::Relaxed),
+            u64::from(!ambiguous_first)
+        );
+        assert_eq!(
+            metrics.unknown.load(Ordering::Relaxed),
+            u64::from(ambiguous_first) + u64::from(fail_valid)
+        );
+    }
+
+    #[tokio::test]
+    async fn isolates_stale_events_without_losing_valid_events() {
+        isolation_case(false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn isolation_preserves_prior_delivery_uncertainty() {
+        isolation_case(true, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn isolation_bounds_failed_subset_retries() {
+        isolation_case(false, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn splits_capacity_rejections_to_save_events_that_fit() {
+        isolation_case(false, false, true).await;
+    }
+
     #[tokio::test]
     async fn retries_reuse_ids_and_acknowledge_once() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -246,71 +376,96 @@ impl Sender {
                     Err(_) => break,
                 }
             }
-            let count = events.len() as u64;
             let mut inflight = InFlight {
                 metrics: self.metrics.clone(),
-                count: 0,
+                count: events.len() as u64,
             };
-            let body = match serde_json::to_vec(&serde_json::json!({"events": events})) {
-                Ok(body) => Bytes::from(body),
-                Err(_) => {
-                    self.metrics.lost.fetch_add(count, Ordering::Relaxed);
+            let mut pending = vec![(events, false)];
+            while let Some((mut events, mut ambiguous)) = pending.pop() {
+                let count = events.len() as u64;
+                let body = match serde_json::to_vec(&serde_json::json!({"events": &events})) {
+                    Ok(body) => Bytes::from(body),
+                    Err(_) => {
+                        let metric = if ambiguous {
+                            &self.metrics.unknown
+                        } else {
+                            &self.metrics.lost
+                        };
+                        metric.fetch_add(count, Ordering::Relaxed);
+                        inflight.count -= count;
+                        continue;
+                    }
+                };
+                let mut resolved = false;
+                let mut split = false;
+                for attempt in 0..3 {
+                    let request = Request::post(self.uri.clone())
+                        .header("content-type", "application/json")
+                        .header("x-lieshees-telemetry-token", self.token.clone())
+                        .body(Full::new(body.clone()))
+                        .expect("validated telemetry request");
+                    let result = tokio::time::timeout(Duration::from_secs(2), async {
+                        let response = client.request(request).await.map_err(|_| ())?;
+                        let status = response.status();
+                        let body = Limited::new(response.into_body(), 4096)
+                            .collect()
+                            .await
+                            .map_err(|_| ())?
+                            .to_bytes();
+                        Ok::<_, ()>((status, body))
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok((status, body))) if status == http::StatusCode::OK => {
+                            let metric = if serde_json::from_slice::<serde_json::Value>(&body)
+                                .ok()
+                                .and_then(|v| v.get("accepted").and_then(|n| n.as_u64()))
+                                == Some(count)
+                            {
+                                &self.metrics.accepted
+                            } else {
+                                &self.metrics.unknown
+                            };
+                            metric.fetch_add(count, Ordering::Relaxed);
+                            resolved = true;
+                            break;
+                        }
+                        Ok(Ok((status, _)))
+                            if matches!(
+                                status,
+                                http::StatusCode::UNPROCESSABLE_ENTITY | http::StatusCode::CONFLICT
+                            ) && count > 1 =>
+                        {
+                            split = true;
+                            break;
+                        }
+                        Ok(Ok((status, _))) if status.is_client_error() => {
+                            let metric = if ambiguous {
+                                &self.metrics.unknown
+                            } else {
+                                &self.metrics.lost
+                            };
+                            metric.fetch_add(count, Ordering::Relaxed);
+                            resolved = true;
+                            break;
+                        }
+                        _ => ambiguous = true,
+                    }
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
+                    }
+                }
+                if split {
+                    let right = events.split_off(events.len() / 2);
+                    pending.push((events, ambiguous));
+                    pending.push((right, ambiguous));
                     continue;
                 }
-            };
-            let mut ambiguous = false;
-            let mut resolved = false;
-            inflight.count = count;
-            for attempt in 0..3 {
-                let request = Request::post(self.uri.clone())
-                    .header("content-type", "application/json")
-                    .header("x-lieshees-telemetry-token", self.token.clone())
-                    .body(Full::new(body.clone()))
-                    .expect("validated telemetry request");
-                let result = tokio::time::timeout(Duration::from_secs(2), async {
-                    let response = client.request(request).await.map_err(|_| ())?;
-                    let status = response.status();
-                    let body = Limited::new(response.into_body(), 4096)
-                        .collect()
-                        .await
-                        .map_err(|_| ())?
-                        .to_bytes();
-                    Ok::<_, ()>((status, body))
-                })
-                .await;
-                match result {
-                    Ok(Ok((status, body))) if status == http::StatusCode::OK => {
-                        if serde_json::from_slice::<serde_json::Value>(&body)
-                            .ok()
-                            .and_then(|v| v.get("accepted").and_then(|n| n.as_u64()))
-                            == Some(count)
-                        {
-                            self.metrics.accepted.fetch_add(count, Ordering::Relaxed);
-                        } else {
-                            self.metrics.unknown.fetch_add(count, Ordering::Relaxed);
-                        }
-                        resolved = true;
-                        break;
-                    }
-                    Ok(Ok((status, _))) if status.is_client_error() => {
-                        if ambiguous {
-                            self.metrics.unknown.fetch_add(count, Ordering::Relaxed);
-                        } else {
-                            self.metrics.lost.fetch_add(count, Ordering::Relaxed);
-                        }
-                        resolved = true;
-                        break;
-                    }
-                    _ => ambiguous = true,
+                if !resolved {
+                    self.metrics.unknown.fetch_add(count, Ordering::Relaxed);
                 }
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(100 * (attempt + 1))).await;
-                }
+                inflight.count -= count;
             }
-            if !resolved {
-                self.metrics.unknown.fetch_add(count, Ordering::Relaxed);
-            }
-            inflight.count = 0;
         }
     }
 }

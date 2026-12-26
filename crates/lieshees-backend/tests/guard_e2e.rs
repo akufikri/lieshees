@@ -222,8 +222,34 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     let (status, _) = raw_http_get(guard_port, "unknown.example.test").await;
     assert_eq!(status, 421);
 
-    guard.shutdown().await.unwrap();
     backend.shutdown().await.unwrap();
+    let (status, body) = raw_http_get(guard_port, "app.example.test").await;
+    assert_eq!(status, 200);
+    assert_eq!(body, "hello-from-upstream-b");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let metrics = client
+            .get(format!("http://{}/metrics", guard.status_addr()))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        if metrics.lines().any(|line| {
+            line.strip_prefix("lieshees_telemetry_unknown_total ")
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|value| value > 0)
+        }) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "telemetry outage not reported"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    guard.shutdown().await.unwrap();
     upstream_a_task.abort();
     upstream_b_task.abort();
 }

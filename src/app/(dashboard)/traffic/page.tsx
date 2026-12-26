@@ -82,7 +82,7 @@ export default function TrafficPage() {
       header: "Domain",
       cell: ({ row }) => (
         <code className="text-xs">
-          {domainName(row.original.domain_id)}
+          {row.original.domain_id ? domainName(row.original.domain_id) : row.original.hostname ?? "—"}
         </code>
       ),
     },
@@ -96,14 +96,17 @@ export default function TrafficPage() {
       ),
     },
     {
-      accessorKey: "action",
-      header: "Action",
-      cell: ({ row }) =>
-        row.original.action ? (
-          <StatusBadge value={row.original.action} />
+      id: "decision",
+      accessorFn: (event) => event.outcome ?? event.action ?? "unknown",
+      header: "Outcome / action",
+      cell: ({ getValue }) => {
+        const value = getValue<string>();
+        return value === "unknown" ? (
+          <span className="text-muted-foreground">Unknown</span>
         ) : (
-          <span className="text-muted-foreground">No action</span>
-        ),
+          <StatusBadge value={value} />
+        );
+      },
     },
     {
       accessorKey: "risk",
@@ -118,8 +121,7 @@ export default function TrafficPage() {
 
       <div className="grid gap-[18px]">
         <Notice tone="info">
-          Traffic is computed from stored events only. Live request telemetry
-          ingestion is not implemented in the backend yet.
+          Traffic is computed from stored events only.
         </Notice>
 
         <StatGrid
@@ -143,7 +145,7 @@ export default function TrafficPage() {
               hint: "All recorded incidents",
             },
             {
-              label: "Recorded actions",
+              label: "Decision categories",
               value: data.actions.length,
               icon: ShieldCheck,
               hint: "Distinct decision buckets",
@@ -159,11 +161,11 @@ export default function TrafficPage() {
         </Panel>
 
         <div className="grid gap-[18px] xl:grid-cols-[minmax(260px,0.8fr)_minmax(0,1.8fr)]">
-          <Panel title="Action distribution">
+          <Panel title="Outcome / action distribution">
             {data.actions.length === 0 ? (
               <EmptyState
                 title="No recorded decisions"
-                description="No stored events contain a gateway action."
+                description="No stored events in the current window."
                 icon={<Activity />}
               />
             ) : (
@@ -174,7 +176,7 @@ export default function TrafficPage() {
                     className="flex items-center justify-between gap-3 py-2.5 text-sm"
                   >
                     <StatusBadge
-                      value={item.action === "none" ? "no action" : item.action}
+                      value={item.action}
                       label={humanize(item.action)}
                     />
                     <span className="font-medium">

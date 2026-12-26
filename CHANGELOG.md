@@ -37,8 +37,8 @@ All notable changes to Lieshees are documented here.
 ### Added
 
 - Added opt-in local Guard request telemetry with a bounded in-memory queue,
-  a dedicated authenticated backend ingestion channel, deduplication, privacy
-  restrictions and delivery counters (#4, #5).
+  a dedicated authenticated backend ingestion channel, deduplication, a
+  100,000-row storage cap, privacy restrictions and delivery counters (#4, #5).
 - Added a Lieshees-specific `SECURITY.md` policy with supported versions,
   private reporting channel, scope, research expectations, and disclosure
   guidance.

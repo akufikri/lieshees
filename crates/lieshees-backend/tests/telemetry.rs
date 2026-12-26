@@ -160,6 +160,102 @@ async fn receiver_auth_atomic_validation_and_idempotence() {
 }
 
 #[tokio::test]
+async fn capacity_rejects_new_events_atomically_but_accepts_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = base_config(dir.path());
+    let token_path = dir.path().join("telemetry.token");
+    std::fs::write(&token_path, TOKEN).unwrap();
+    config.telemetry_token_path = Some(token_path);
+    let (backend, base, _) =
+        start_with_mock(config.clone(), Arc::new(MockResolver::default())).await;
+    let conn = raw_conn(&config);
+    conn.execute(
+        "INSERT INTO domains (id, hostname, status, verification_state, created_at, updated_at) VALUES ('d', 'example.com', 'active', 'verified', 'x', 'x')",
+        [],
+    ).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 99999)
+         INSERT INTO events (id, domain_id, occurred_at, metadata)
+         SELECT printf('legacy-%d', x), 'd', 'x', 'preserve me' FROM n;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let client = common::client();
+    let url = format!("{base}/internal/telemetry/events");
+    let post = |events: Vec<Value>| {
+        client
+            .post(&url)
+            .header("x-lieshees-telemetry-token", TOKEN)
+            .json(&json!({"events": events}))
+    };
+    let first = event("a1a2a3a4-1111-4111-8111-111111111111");
+    let second = event("a1a2a3a4-2222-4222-8222-222222222222");
+
+    let response = post(vec![first.clone(), second.clone()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["error"]["code"],
+        "telemetry_capacity_reached"
+    );
+    let conn = raw_conn(&config);
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        99999
+    );
+    drop(conn);
+
+    let response = post(vec![first.clone(), first.clone()])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"accepted": 2})
+    );
+    let response = post(vec![first.clone()]).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"accepted": 1})
+    );
+
+    let response = post(vec![first.clone(), second]).send().await.unwrap();
+    assert_eq!(response.status(), 409);
+    let conn = raw_conn(&config);
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        100000
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM events WHERE metadata = 'preserve me'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        99999
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM events WHERE id = ?1",
+            [first["id"].as_str().unwrap()],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1
+    );
+    drop(conn);
+    backend.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn disabled_receiver_and_non_loopback_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = base_config(dir.path());

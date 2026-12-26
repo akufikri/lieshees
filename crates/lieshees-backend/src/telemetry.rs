@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use crate::timeutil::format_ts;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_EVENTS: usize = 128;
+const MAX_STORED_EVENTS: i64 = 100_000;
 
 pub(crate) fn load_token_hash(path: &Path) -> Result<String, BackendError> {
     let file = std::fs::File::open(path)
@@ -132,6 +134,22 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
     let count = batch.events.len();
     let result = state.db.run(move |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let stored: i64 = tx.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+        let mut ids = HashSet::new();
+        let mut new_events = 0;
+        for event in &batch.events {
+            if ids.insert(&event.id) {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM events WHERE id = ?1)",
+                    [&event.id],
+                    |row| row.get(0),
+                )?;
+                new_events += i64::from(!exists);
+            }
+        }
+        if new_events > 0 && stored.saturating_add(new_events) > MAX_STORED_EVENTS {
+            return Ok(false);
+        }
         for event in batch.events {
             let domain: Option<String> = tx.query_row(
                 "SELECT id FROM domains WHERE hostname = ?1 AND verification_state = 'verified' AND status = 'active'",
@@ -145,10 +163,16 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(true)
     }).await;
     match result {
-        Ok(()) => Json(json!({"accepted": count})).into_response(),
+        Ok(true) => Json(json!({"accepted": count})).into_response(),
+        Ok(false) => ApiError::new(
+            StatusCode::CONFLICT,
+            "telemetry_capacity_reached",
+            "telemetry event storage capacity reached",
+        )
+        .into_response(),
         Err(err) => ApiError::from_backend(err).into_response(),
     }
 }

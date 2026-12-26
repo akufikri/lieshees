@@ -137,7 +137,9 @@ Guard's status `/metrics` exposes `lieshees_telemetry_matched_total`,
 Accepted includes retries acknowledged by the backend; unknown indicates
 delivery could not be confirmed. Counters reset on Guard restart, and queued
 events can be lost when the process stops. These counters do not establish
-complete historical coverage.
+complete historical coverage. The backend stops accepting new telemetry when
+the events table reaches 100,000 rows; it does not delete existing data.
+Duplicate-only retries remain accepted at capacity.
 
 ## Requirements
 
