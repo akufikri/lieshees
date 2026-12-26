@@ -15,6 +15,7 @@ import { PracticeDungeon } from "@/components/practice-dungeon";
 import { RefreshButton } from "@/components/refresh-button";
 import { StatGrid } from "@/components/stat-grid";
 import { useApi } from "@/hooks/use-api";
+import { formatDateTime, formatDecimal, formatNumber } from "@/lib/format";
 import type { ChallengeMetrics } from "@/lib/types";
 
 export default function ChallengePage() {
@@ -44,7 +45,8 @@ export default function ChallengePage() {
         )}
 
         {metrics ? (
-          <StatGrid
+          <>
+            <StatGrid
             items={[
               {
                 label: "Active sessions",
@@ -71,7 +73,59 @@ export default function ChallengePage() {
                 hint: `Clearance key ${metrics.clearance_key_id}`,
               },
             ]}
-          />
+            />
+            <Panel
+              title={`Challenge outcomes (${metrics.outcomes.window_days} days)`}
+              description={`${formatDateTime(metrics.outcomes.window_start)} to ${formatDateTime(metrics.outcomes.window_end)}`}
+            >
+              {metrics.outcomes.coverage !== "complete" && (
+                <Notice tone="warning" className="mb-4">
+                  Coverage is {metrics.outcomes.coverage}. Aggregate outcome
+                  counts are complete only for activity recorded after{" "}
+                  {formatDateTime(metrics.outcomes.metrics_since)}; earlier
+                  challenge history is unknown.
+                </Notice>
+              )}
+              <DetailList
+                items={[
+                  {
+                    label: "Issued sessions",
+                    value: formatNumber(metrics.outcomes.issued),
+                  },
+                  {
+                    label: "Completed sessions",
+                    value: formatNumber(metrics.outcomes.completed),
+                  },
+                  {
+                    label: "Expired / abandoned",
+                    value: formatNumber(metrics.outcomes.expired_abandoned),
+                  },
+                  {
+                    label: "Superseded sessions",
+                    value: formatNumber(metrics.outcomes.superseded),
+                  },
+                  {
+                    label: "Invalid attempts",
+                    value: formatNumber(metrics.outcomes.invalid_attempts),
+                  },
+                  {
+                    label: "Fallback sessions (client-reported)",
+                    value: formatNumber(metrics.outcomes.fallback_sessions),
+                  },
+                  {
+                    label: "Completion rate",
+                    value:
+                      metrics.outcomes.completion_rate === null
+                        ? "Unknown (no issued sessions)"
+                        : `${formatDecimal(metrics.outcomes.completion_rate * 100, 1)}%`,
+                  },
+                ]}
+              />
+              <p className="mt-4 text-xs text-muted-foreground">
+                {metrics.outcomes.note}
+              </p>
+            </Panel>
+          </>
         ) : (
           <Panel title="Live challenge metrics">
             <p className="flex items-center gap-2 text-sm text-muted-foreground">

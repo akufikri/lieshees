@@ -278,6 +278,33 @@ export interface HealthReady {
   snapshot_error: string | null;
 }
 
+export interface ChallengeOutcomeDay {
+  date: string;
+  issued: number;
+  completed: number;
+  expired_abandoned: number;
+  superseded: number;
+  invalid_attempts: number;
+  fallback_sessions: number;
+}
+
+export interface ChallengeOutcomes {
+  window_days: number;
+  window_start: string;
+  window_end: string;
+  metrics_since: string | null;
+  coverage: "complete" | "partial" | "unknown";
+  issued: number;
+  completed: number;
+  expired_abandoned: number;
+  superseded: number;
+  invalid_attempts: number;
+  fallback_sessions: number;
+  completion_rate: number | null;
+  daily: ChallengeOutcomeDay[];
+  note: string;
+}
+
 export interface ChallengeMetrics {
   active_sessions: number;
   expired_pending_purge: number;
@@ -295,4 +322,5 @@ export interface ChallengeMetrics {
   clearance_key_id: string;
   clearance_ttl_default_secs: number;
   challenge_exemptions: ChallengeExemptions;
+  outcomes: ChallengeOutcomes;
 }
