@@ -222,8 +222,9 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
     let (telemetry, telemetry_sender) = match (&config.telemetry_url, &config.telemetry_token_path)
     {
         (Some(url), Some(path)) => {
-            let (telemetry, sender) = crate::telemetry::setup(url, path)
-                .map_err(|e| GuardError::Config(ConfigError::Invalid(e.into())))?;
+            let (telemetry, sender) =
+                crate::telemetry::setup(url, path, config.telemetry_spool_path.clone())
+                    .map_err(|e| GuardError::Config(ConfigError::Invalid(e.into())))?;
             (Some(telemetry), Some(sender))
         }
         _ => (None, None),
@@ -411,18 +412,42 @@ async fn supervise(
     }
 
     let grace = Duration::from_millis(state.config.shutdown_grace_ms);
-    let drained = tokio::time::timeout(grace, async {
+    drain_tasks(
+        &mut connections,
+        &mut background,
+        &telemetry_shutdown,
+        grace,
+    )
+    .await;
+    Ok(())
+}
+
+async fn drain_tasks(
+    connections: &mut JoinSet<()>,
+    background: &mut JoinSet<()>,
+    telemetry_shutdown: &watch::Sender<bool>,
+    grace: Duration,
+) {
+    if tokio::time::timeout(grace, async {
         while connections.join_next().await.is_some() {}
-        let _ = telemetry_shutdown.send(true);
+    })
+    .await
+    .is_err()
+    {
+        warn!("connection shutdown timed out; aborting remaining connections");
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+    }
+    let _ = telemetry_shutdown.send(true);
+    if tokio::time::timeout(grace, async {
         while background.join_next().await.is_some() {}
     })
-    .await;
-    if drained.is_err() {
-        warn!("graceful shutdown timed out; aborting remaining connections");
-        connections.abort_all();
+    .await
+    .is_err()
+    {
+        warn!("background shutdown timed out; aborting remaining tasks");
         background.abort_all();
     }
-    Ok(())
 }
 
 async fn handle_connection(
@@ -1511,6 +1536,17 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
     } else {
         format!("{body}lieshees_telemetry_matched_total 0\nlieshees_telemetry_queued 0\nlieshees_telemetry_accepted_total 0\nlieshees_telemetry_lost_total 0\nlieshees_telemetry_unknown_total 0\n")
     };
+    let m = state.telemetry.as_ref().map(|t| &t.metrics);
+    let metric = |f: fn(&crate::telemetry::Metrics) -> &AtomicU64| {
+        m.map_or(0, |m| f(m).load(Ordering::Relaxed))
+    };
+    let body = format!("{body}lieshees_telemetry_enabled {}\nlieshees_telemetry_spool_enabled {}\nlieshees_telemetry_spool_depth {}\nlieshees_telemetry_spool_committed_total {}\nlieshees_telemetry_spool_replayed_total {}\nlieshees_telemetry_spool_failures_total {}\nlieshees_telemetry_spool_full_total {}\nlieshees_telemetry_spool_invalid_total {}\nlieshees_telemetry_ingress_full_total {}\nlieshees_telemetry_delivery_failures_total {}\nlieshees_telemetry_delivery_uncertain_total {}\n",
+        u8::from(state.telemetry.is_some()), u8::from(state.telemetry.is_some() && state.config.telemetry_spool_path.is_some()),
+        metric(|m| &m.spool_depth), metric(|m| &m.spool_committed),
+        metric(|m| &m.spool_replayed), metric(|m| &m.spool_failures),
+        metric(|m| &m.spool_full), metric(|m| &m.spool_invalid),
+        metric(|m| &m.ingress_full), metric(|m| &m.delivery_failures),
+        metric(|m| &m.delivery_uncertain));
     let mut response = Response::new(full_body(Bytes::from(body)));
     *response.status_mut() = StatusCode::OK;
     response.headers_mut().insert(
@@ -1560,6 +1596,35 @@ fn full_body(bytes: Bytes) -> ProxyBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn connection_timeout_still_drains_telemetry_after_abort() {
+        let mut connections = JoinSet::new();
+        let mut background = JoinSet::new();
+        let (dropped, mut observed_drop) = tokio::sync::oneshot::channel::<()>();
+        connections.spawn(async move {
+            let _drop_signal = dropped;
+            std::future::pending::<()>().await;
+        });
+        let (shutdown, mut rx) = watch::channel(false);
+        let (completed, result) = tokio::sync::oneshot::channel();
+        background.spawn(async move {
+            rx.changed().await.unwrap();
+            assert!(matches!(
+                observed_drop.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+            ));
+            let _ = completed.send(());
+        });
+        drain_tasks(
+            &mut connections,
+            &mut background,
+            &shutdown,
+            Duration::from_millis(20),
+        )
+        .await;
+        result.await.unwrap();
+    }
 
     #[test]
     fn replay_cache_pins_nonce_to_binding_and_stays_bounded() {

@@ -46,9 +46,13 @@ test("unknown commands fail clearly", () => {
 test("start, status, and stop work against an isolated runtime", async () => {
   const runtime = fs.mkdtempSync(path.join(os.tmpdir(), "lieshees-cli-"));
   const port = await freePort();
+  const guardPort = await freePort();
+  const statusPort = await freePort();
   const env = {
     LIESHEES_HOME: runtime,
     LIESHEES_PORT: String(port),
+    LIESHEES_GUARD_PORT: String(guardPort),
+    LIESHEES_GUARD_STATUS_PORT: String(statusPort),
     LIESHEES_ADMIN_USERNAME: "admin",
     LIESHEES_ADMIN_PASSWORD: "test-admin-password-123",
     LIESHEES_TELEMETRY: "1",
@@ -76,6 +80,12 @@ test("start, status, and stop work against an isolated runtime", async () => {
     assert.equal(health.status, 200);
     assert.equal((await health.json()).status, "ready");
 
+    fs.copyFileSync(path.join(ROOT, "examples", "snapshot.json"), path.join(runtime, "snapshot.json"));
+    const guard = runCli(["guard"], env);
+    assert.equal(guard.status, 0, `${guard.stdout}\n${guard.stderr}`);
+    const guardConfig = JSON.parse(fs.readFileSync(path.join(runtime, "guard.json"), "utf8"));
+    assert.equal(guardConfig.telemetry_spool_path, path.join(runtime, "telemetry-spool.sqlite3"));
+
     const status = runCli(["status"], env);
     assert.equal(status.status, 0, status.stderr);
     assert.match(status.stdout, /Backend: running/);
@@ -84,7 +94,9 @@ test("start, status, and stop work against an isolated runtime", async () => {
     const stopped = runCli(["stop"], env);
     assert.equal(stopped.status, 0, stopped.stderr);
     assert.match(stopped.stdout, /Stopped backend/);
+    assert.match(stopped.stdout, /Stopped Guard/);
     assert.equal(fs.existsSync(path.join(runtime, "backend.pid")), false);
+    assert.equal(fs.existsSync(path.join(runtime, "guard.pid")), false);
     await assert.rejects(fetch(`http://127.0.0.1:${port}/health/ready`));
   } finally {
     runCli(["stop"], env);

@@ -123,9 +123,16 @@ for both `pnpm start` and `pnpm guard`. The launcher creates a separate
 `telemetry.token` in the runtime directory; keep it private. The receiver
 requires a loopback backend bind and a dedicated token, not an admin session.
 
-Guard sends bounded, in-memory batches without waiting on storage. Events
-include verified host, method, UTC time, status class, duration, outcome and
-snapshot version. Route labels currently use `other`; request paths, queries,
+Guard accepts events into a nonblocking queue of at most 1,024 entries. With the
+launcher, a background worker writes them to `telemetry-spool.sqlite3` in the
+private runtime directory. It retains at most 10,000 events and 16 MiB of
+database pages; the rollback journal can temporarily require approximately
+another 16 MiB plus page overhead. After restart, committed events are retried
+with their original IDs until acknowledged. A standalone Guard without
+`telemetry_spool_path` keeps the memory-only behavior.
+
+Events include verified host, method, UTC time, status class, duration, outcome
+and snapshot version. Route labels currently use `other`; request paths, queries,
 headers, cookies, bodies, IP addresses and identities are not recorded.
 Unknown hosts are counted in aggregate. Challenge API and internal paths are
 excluded. Some requests rejected before host and authority validation are
@@ -134,12 +141,23 @@ excluded too.
 Guard's status `/metrics` exposes `lieshees_telemetry_matched_total`,
 `lieshees_telemetry_queued`, `lieshees_telemetry_accepted_total`,
 `lieshees_telemetry_lost_total`, and `lieshees_telemetry_unknown_total`.
-Accepted includes retries acknowledged by the backend; unknown indicates
-delivery could not be confirmed. Counters reset on Guard restart, and queued
-events can be lost when the process stops. These counters do not establish
-complete historical coverage. The backend stops accepting new telemetry when
-the events table reaches 100,000 rows; it does not delete existing data.
-Duplicate-only retries remain accepted at capacity.
+Accepted includes retries acknowledged by the backend. In memory-only mode,
+unknown indicates delivery could not be confirmed. Spool metrics expose depth,
+committed events, delivery attempts (including first attempts), delivery
+failures and uncertain attempts, storage failures, full spool, invalid rows,
+and ingress-full losses. Counters reset on Guard restart. SQLite uses synchronous
+commits, but an abrupt stop can lose events still in RAM before commit, and
+storage hardware may not honor flush requests. Ingress or spool exhaustion and
+storage errors can also lose new events; protected requests continue. Malformed
+spool records are discarded and counted. Backend-rejected valid records are
+retained for retry and can occupy capacity until the underlying problem is fixed.
+The spool file uses mode `0600` on Unix; on other platforms, protect the runtime
+directory using OS access controls.
+
+The backend stops accepting new telemetry when the events table reaches
+100,000 rows; it does not delete existing data. The spool keeps retrying pending
+events until capacity is available. Duplicate-only retries remain accepted at
+capacity. These counters do not establish complete historical coverage.
 
 ## Requirements
 

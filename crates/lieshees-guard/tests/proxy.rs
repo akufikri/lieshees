@@ -126,6 +126,7 @@ fn config(snapshot_path: PathBuf, tls: Option<TlsFiles>) -> GuardConfig {
         challenge_frame_ancestors: Vec::new(),
         telemetry_url: None,
         telemetry_token_path: None,
+        telemetry_spool_path: None,
     }
 }
 

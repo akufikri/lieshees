@@ -14,8 +14,10 @@ hyper.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 lieshees-core = { path = "../lieshees-core" }
+libc = "0.2"
 rustls.workspace = true
 rustls-pemfile.workspace = true
+rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
