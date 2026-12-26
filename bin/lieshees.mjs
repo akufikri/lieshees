@@ -36,6 +36,7 @@ const DB = path.join(RUNTIME_DIR, "lieshees.sqlite3");
 const SNAPSHOT = path.join(RUNTIME_DIR, "snapshot.json");
 const MASTER_KEY = path.join(RUNTIME_DIR, "master.key");
 const TELEMETRY_TOKEN = path.join(RUNTIME_DIR, "telemetry.token");
+const TELEMETRY_SPOOL = path.join(RUNTIME_DIR, "telemetry-spool.sqlite3");
 const ADMIN_FILE = path.join(RUNTIME_DIR, "admin-bootstrap.txt");
 const BACKEND_PID = path.join(RUNTIME_DIR, "backend.pid");
 const DEV_PID = path.join(RUNTIME_DIR, "dev.pid");
@@ -277,6 +278,7 @@ function guardConfigObject() {
     ...(TELEMETRY_ENABLED && {
       telemetry_url: `http://127.0.0.1:${BACKEND_PORT}/internal/telemetry/events`,
       telemetry_token_path: TELEMETRY_TOKEN,
+      telemetry_spool_path: TELEMETRY_SPOOL,
     }),
   };
 }
@@ -460,7 +462,8 @@ async function stopPid(file, label) {
       spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
     } else {
       killSignal(pid, "SIGTERM", true);
-      for (let i = 0; i < 20 && isAlive(pid); i += 1) await sleep(250);
+      const attempts = file === GUARD_PID ? 100 : 20;
+      for (let i = 0; i < attempts && isAlive(pid); i += 1) await sleep(250);
       if (isAlive(pid)) killSignal(pid, "SIGKILL", true);
     }
     log(`Stopped ${label} (pid ${pid})`);

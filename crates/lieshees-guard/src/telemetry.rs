@@ -12,6 +12,7 @@ use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
+mod spool;
 const CAPACITY: usize = 1024;
 const BATCH: usize = 32;
 type ClientType = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
@@ -35,6 +36,15 @@ pub(crate) struct Metrics {
     pub lost: AtomicU64,
     pub accepted: AtomicU64,
     pub unknown: AtomicU64,
+    pub spool_depth: AtomicU64,
+    pub spool_committed: AtomicU64,
+    pub spool_replayed: AtomicU64,
+    pub spool_failures: AtomicU64,
+    pub spool_full: AtomicU64,
+    pub spool_invalid: AtomicU64,
+    pub ingress_full: AtomicU64,
+    pub delivery_failures: AtomicU64,
+    pub delivery_uncertain: AtomicU64,
 }
 
 pub(crate) struct Telemetry {
@@ -44,8 +54,11 @@ pub(crate) struct Telemetry {
 
 impl Telemetry {
     pub fn enqueue(&self, event: Event) {
-        if self.tx.try_send(event).is_err() {
+        if let Err(error) = self.tx.try_send(event) {
             self.metrics.lost.fetch_add(1, Ordering::Relaxed);
+            if matches!(error, mpsc::error::TrySendError::Full(_)) {
+                self.metrics.ingress_full.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     pub fn queued(&self) -> usize {
@@ -56,6 +69,7 @@ impl Telemetry {
 pub(crate) fn setup(
     url: &str,
     path: &std::path::Path,
+    spool_path: Option<std::path::PathBuf>,
 ) -> Result<(Telemetry, Sender), &'static str> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|_| "cannot open telemetry token")?;
@@ -83,6 +97,7 @@ pub(crate) fn setup(
             metrics,
             token,
             uri,
+            spool_path,
         },
     ))
 }
@@ -92,6 +107,7 @@ pub(crate) struct Sender {
     metrics: Arc<Metrics>,
     token: HeaderValue,
     uri: Uri,
+    spool_path: Option<std::path::PathBuf>,
 }
 
 impl Drop for Sender {
@@ -139,7 +155,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("lieshees-telemetry-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, "01234567890123456789012345678901").unwrap();
-        let result = setup(url, &path).unwrap();
+        let result = setup(url, &path, None).unwrap();
         std::fs::remove_file(path).unwrap();
         result
     }
@@ -362,6 +378,10 @@ mod tests {
 
 impl Sender {
     pub async fn run(mut self, client: ClientType, mut shutdown: watch::Receiver<bool>) {
+        if let Some(path) = self.spool_path.take() {
+            self.run_spooled(client, shutdown, path).await;
+            return;
+        }
         loop {
             let first = tokio::select! {
                 biased;

@@ -38,6 +38,8 @@ pub struct GuardConfig {
     pub telemetry_url: Option<String>,
     #[serde(default)]
     pub telemetry_token_path: Option<PathBuf>,
+    #[serde(default)]
+    pub telemetry_spool_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,6 +152,16 @@ impl GuardConfig {
                 ));
             }
         }
+        if self
+            .telemetry_spool_path
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+            || (self.telemetry_spool_path.is_some() && self.telemetry_url.is_none())
+        {
+            return Err(ConfigError::Invalid(
+                "telemetry_spool_path requires telemetry configuration and a nonempty path".into(),
+            ));
+        }
         match (&self.telemetry_url, &self.telemetry_token_path) {
             (None, None) => {}
             (Some(url), Some(path)) if !path.as_os_str().is_empty() => {
@@ -225,6 +237,7 @@ mod tests {
             challenge_frame_ancestors: Vec::new(),
             telemetry_url: None,
             telemetry_token_path: None,
+            telemetry_spool_path: None,
         }
     }
 

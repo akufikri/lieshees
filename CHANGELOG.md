@@ -36,6 +36,8 @@ All notable changes to Lieshees are documented here.
 
 ### Added
 
+- Added an optional bounded local Guard telemetry spool with retry after restart;
+  the launcher enables it when telemetry is enabled (#48).
 - Added opt-in local Guard request telemetry with a bounded in-memory queue,
   a dedicated authenticated backend ingestion channel, deduplication, a
   100,000-row storage cap, privacy restrictions and delivery counters (#4, #5).
