@@ -14,3 +14,8 @@ sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 url.workspace = true
+maxminddb.workspace = true
+
+[dev-dependencies]
+mmdb-writer = "0.1"
+tempfile.workspace = true

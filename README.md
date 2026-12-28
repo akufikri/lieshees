@@ -222,6 +222,75 @@ headers, cookies, bodies and source IPs are never stored; retention metadata
 and mixed old/new batches remain readable after upgrade. Admin query APIs for
 inspection rows remain future work (#83).
 
+### Offline GeoIP/ASN enrichment
+
+Guard can enrich the trusted resolved source IP in memory with local MMDB
+databases. No lookup uses an external API or outbound network call. Supported
+fields are coarse `country_code`, `region`, `city`, `asn`, `asn_org`,
+`enrichment_source`, `db_build`, `looked_up_at` and an explicit status
+(`ok`, `private_or_reserved`, `missing_db`, `stale_db`, `lookup_failed`,
+`not_attempted`, `unknown`). Private, loopback, link-local, documentation,
+multicast, CGNAT and reserved ranges return a non-geographic status instead of
+fabricated values. Raw source IPs are not persisted or logged.
+
+IP2Location LITE DB11 + ASN LITE MMDB are the documented reference pair (CC
+BY-SA 4.0; other GeoLite2-compatible MMDB files with the same field names work
+too). The vendor updates LITE files on the 1st and 15th of each month. As of
+2026-12-28 IP2Location LITE publishes IPv4 MMDB files and IPv6 BIN/CIDR/CSV
+archives, not IPv6 MMDB files; the `city_ipv6_db_path` and `asn_ipv6_db_path`
+fields accept any GeoLite2-compatible IPv6 MMDB. If no IPv6 MMDB is configured,
+IPv6 lookups return an explicit `missing_db` gap. Do not commit database files
+to this repository.
+
+Runbook:
+
+1. Obtain `IP2LOCATION-LITE-DB11.MMDB` and `IP2LOCATION-LITE-ASN.MMDB` from
+   IP2Location LITE and keep them in a private directory such as
+   `$LIESHEES_HOME/geoip/`. For IPv6, supply compatible `.IPV6.MMDB` files if
+   available, or leave the IPv6 paths unset to report `missing_db` gaps.
+2. Verify each download against its `.md5` file before placing it. Example:
+   `md5 -q IP2LOCATION-LITE-DB11.MMDB` and compare with the vendor checksum.
+3. Configure Guard's `inspection` section (disabled by default), for example:
+
+```json
+{
+  "inspection": {
+    "enabled": true,
+    "source_mode": "pseudonymous",
+    "pseudonym_key_id": "insp-v1",
+    "retention": { "days": 30 },
+    "geoip": {
+      "city_db_path": "/var/lib/lieshees/geoip/IP2LOCATION-LITE-DB11.MMDB",
+      "asn_db_path": "/var/lib/lieshees/geoip/IP2LOCATION-LITE-ASN.MMDB",
+      "city_ipv6_db_path": "/var/lib/lieshees/geoip/ipv6-city.mmdb",
+      "asn_ipv6_db_path": "/var/lib/lieshees/geoip/ipv6-asn.mmdb",
+      "max_age_days": 45,
+      "source_label": "ip2location-lite"
+    }
+  }
+}
+```
+
+4. Restart Guard; databases load at startup and are read-only in memory.
+   Missing or corrupt files do not block startup or proxying: they surface as
+   `missing_db` or `lookup_failed` counters.
+5. Check `/metrics` on the Guard status listener:
+   `lieshees_geoip_ok_total`, `lieshees_geoip_private_or_reserved_total`,
+   `lieshees_geoip_missing_db_total`, `lieshees_geoip_stale_db_total`,
+   `lieshees_geoip_lookup_failed_total`, `lieshees_geoip_not_attempted_total`,
+   `lieshees_geoip_unknown_total`. A stale database (older than `max_age_days`)
+   returns `stale_db` and does not emit old coordinates.
+6. Update by downloading the new files, verifying checksums, stopping Guard,
+   replacing the files atomically, and restarting. To roll back, keep the
+   previous files and swap them back; there is no hot reload.
+
+Attribution required when using IP2Location LITE: "Lieshees uses the
+IP2Location LITE database for IP geolocation. https://www.ip2location.com" and
+"Lieshees uses the IP2Location ASN LITE database for autonomous system lookup.
+https://www.ip2location.com". The database files are licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); see
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
 ## Experimental decoy lab
 
 `lieshees-decoy-lab` is a separate, non-production synthetic service for the

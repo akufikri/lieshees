@@ -23,6 +23,12 @@ All notable changes to Lieshees are documented here.
   persistence, emits versioned payload v2 `InspectionObservation`, and backend
   schema v6 stores validated rows in `inspection_observations` idempotently
   while old/mixed telemetry batches remain compatible.
+- Added offline MMDB GeoIP/ASN enrichment for inspection (#81): Guard loads
+  optional operator-supplied city and ASN databases (IPv4 and IPv6 paths),
+  records bounded `GeoContext` values with database build provenance and
+  explicit private/reserved/missing/stale/corrupt statuses, exposes
+  `lieshees_geoip_*` metrics, never calls external APIs per request, and skips
+  raw-IP persistence. Added README runbook and IP2Location LITE attribution.
 
 ## [0.2.0] - 2026-12-26
 

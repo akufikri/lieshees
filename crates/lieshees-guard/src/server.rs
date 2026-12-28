@@ -24,10 +24,11 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use lieshees_core::challenge::{
     canonicalize_request_path, is_challenge_api_path, verify_clearance, ChallengeTrigger,
 };
+use lieshees_core::geoip::OfflineGeoIp;
 use lieshees_core::inspection::{
     is_private_or_reserved, pseudonymous_source_key, resolve_source_ip, ClientClass,
-    InspectionObservation, ReasonId, RiskContext, RiskState as InspectionRiskState, RouteLabel,
-    SourceStatus, INSPECTION_SCHEMA_VERSION,
+    EnrichmentStatus, InspectionObservation, ReasonId, RiskContext,
+    RiskState as InspectionRiskState, RouteLabel, SourceStatus, INSPECTION_SCHEMA_VERSION,
 };
 use lieshees_core::scoring::{
     route_label_for_scope, RequestSignals, RiskEngine, RiskEvaluation, RiskState,
@@ -157,6 +158,28 @@ struct Counters {
     clearance_rejected_total: AtomicU64,
     clearance_replay_rejected_total: AtomicU64,
     inspection_observations_total: AtomicU64,
+    geoip_ok_total: AtomicU64,
+    geoip_private_or_reserved_total: AtomicU64,
+    geoip_missing_db_total: AtomicU64,
+    geoip_stale_db_total: AtomicU64,
+    geoip_lookup_failed_total: AtomicU64,
+    geoip_not_attempted_total: AtomicU64,
+    geoip_unknown_total: AtomicU64,
+}
+
+impl Counters {
+    fn record_geoip(&self, status: EnrichmentStatus) {
+        let counter = match status {
+            EnrichmentStatus::Ok => &self.geoip_ok_total,
+            EnrichmentStatus::PrivateOrReserved => &self.geoip_private_or_reserved_total,
+            EnrichmentStatus::MissingDb => &self.geoip_missing_db_total,
+            EnrichmentStatus::StaleDb => &self.geoip_stale_db_total,
+            EnrichmentStatus::LookupFailed => &self.geoip_lookup_failed_total,
+            EnrichmentStatus::NotAttempted => &self.geoip_not_attempted_total,
+            EnrichmentStatus::Unknown => &self.geoip_unknown_total,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 const REPLAY_CACHE_MAX: usize = 4096;
@@ -210,12 +233,15 @@ struct GuardState {
     replay_cache: ReplayCache,
     risk_engine: Mutex<RiskEngine>,
     inspection_secret: Option<Vec<u8>>,
+    geoip: OfflineGeoIp,
     telemetry: Option<Telemetry>,
 }
 
 pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
     config.validate()?;
     let inspection_secret = load_inspection_secret(&config)?;
+    let geoip = OfflineGeoIp::load(&config.inspection.geoip)
+        .map_err(|e| GuardError::Config(ConfigError::Invalid(format!("inspection.geoip: {e}"))))?;
     let now = OffsetDateTime::now_utc();
     let snapshot = load_snapshot(&config.snapshot_path, now).await?;
     let snapshot_store = Arc::new(SnapshotStore::new(config.snapshot_path.clone(), snapshot));
@@ -255,6 +281,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         replay_cache: ReplayCache::default(),
         risk_engine: Mutex::new(RiskEngine::default()),
         inspection_secret,
+        geoip,
         telemetry,
     });
 
@@ -783,6 +810,11 @@ async fn handle_proxy(
         )
         .ip
     });
+    let inspection_geo = inspection_source.map(|ip| {
+        let geo = state.geoip.lookup(ip, OffsetDateTime::now_utc());
+        state.counters.record_geoip(geo.status);
+        geo
+    });
     if req.method() == Method::CONNECT {
         let response = error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
         let risk_eval = evaluate_request_risk(&state, &snapshot, &host, "other", method, &req);
@@ -799,6 +831,7 @@ async fn handle_proxy(
                 action: "observe",
                 risk: &risk_eval,
                 source_ip: inspection_source,
+                geo: inspection_geo.as_ref(),
             },
         );
         return response;
@@ -821,6 +854,7 @@ async fn handle_proxy(
                     action: "observe",
                     risk: &risk_eval,
                     source_ip: inspection_source,
+                    geo: inspection_geo.as_ref(),
                 },
             );
             return response;
@@ -846,6 +880,7 @@ async fn handle_proxy(
                     action: "observe",
                     risk: &risk_eval,
                     source_ip: inspection_source,
+                    geo: inspection_geo.as_ref(),
                 },
             );
         }
@@ -1021,6 +1056,7 @@ async fn handle_proxy(
                                     action,
                                     risk: &risk_eval,
                                     source_ip: inspection_source,
+                                    geo: inspection_geo.as_ref(),
                                 },
                             );
                         }
@@ -1085,6 +1121,7 @@ async fn handle_proxy(
                 action,
                 risk: &risk_eval,
                 source_ip: inspection_source,
+                geo: inspection_geo.as_ref(),
             },
         );
     }
@@ -1127,6 +1164,7 @@ struct TelemetryMeta<'a> {
     action: &'static str,
     risk: &'a RiskEvaluation,
     source_ip: Option<std::net::IpAddr>,
+    geo: Option<&'a lieshees_core::inspection::GeoContext>,
 }
 
 fn load_inspection_secret(config: &GuardConfig) -> Result<Option<Vec<u8>>, GuardError> {
@@ -1253,7 +1291,7 @@ fn build_inspection_observation(
         client_class: Some(ClientClass::Unknown),
         route_label,
         risk: Some(inspection_risk(meta.risk)),
-        geo: None,
+        geo: meta.geo.cloned(),
         retain_until,
     };
     match observation.validate() {
@@ -1809,7 +1847,14 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
          lieshees_clearance_rejected_total {}\n\
          lieshees_clearance_replay_rejected_total {}\n\
          lieshees_inspection_enabled {}\n\
-         lieshees_inspection_observations_total {}\n",
+         lieshees_inspection_observations_total {}\n\
+         lieshees_geoip_ok_total {}\n\
+         lieshees_geoip_private_or_reserved_total {}\n\
+         lieshees_geoip_missing_db_total {}\n\
+         lieshees_geoip_stale_db_total {}\n\
+         lieshees_geoip_lookup_failed_total {}\n\
+         lieshees_geoip_not_attempted_total {}\n\
+         lieshees_geoip_unknown_total {}\n",
         snapshot.version(),
         expired,
         snapshot.domain_count(),
@@ -1832,6 +1877,13 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
         c.clearance_replay_rejected_total.load(Ordering::Relaxed),
         u8::from(state.config.inspection.enabled),
         c.inspection_observations_total.load(Ordering::Relaxed),
+        c.geoip_ok_total.load(Ordering::Relaxed),
+        c.geoip_private_or_reserved_total.load(Ordering::Relaxed),
+        c.geoip_missing_db_total.load(Ordering::Relaxed),
+        c.geoip_stale_db_total.load(Ordering::Relaxed),
+        c.geoip_lookup_failed_total.load(Ordering::Relaxed),
+        c.geoip_not_attempted_total.load(Ordering::Relaxed),
+        c.geoip_unknown_total.load(Ordering::Relaxed),
     );
     let body = if let Some(telemetry) = &state.telemetry {
         format!("{body}lieshees_telemetry_matched_total {}\nlieshees_telemetry_queued {}\nlieshees_telemetry_accepted_total {}\nlieshees_telemetry_lost_total {}\nlieshees_telemetry_unknown_total {}\n",

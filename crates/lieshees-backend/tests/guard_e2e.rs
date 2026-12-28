@@ -1,11 +1,18 @@
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
+use mmdb_writer::{ipnet::IpNet, IpVersion, Writer};
 use lieshees_core::ValidatedSnapshot;
 use serde_json::{json, Value};
 use tempfile::TempDir;
+
+#[derive(serde::Serialize)]
+struct TestAsn {
+    autonomous_system_number: u32,
+    autonomous_system_organization: &'static str,
+}
 
 async fn wait_for_snapshot_version(path: &std::path::Path, version: u64) -> ValidatedSnapshot {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -104,6 +111,40 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     // Start Guard on free ports pointed at the backend snapshot.
     let inspection_key_path = dir.path().join("inspection.key");
     std::fs::write(&inspection_key_path, [9u8; 32]).unwrap();
+    let geoip_dir = dir.path().join("geoip");
+    std::fs::create_dir_all(&geoip_dir).unwrap();
+    let city_db_path = geoip_dir.join("city.mmdb");
+    let asn_db_path = geoip_dir.join("asn.mmdb");
+    let build_epoch = UNIX_EPOCH + Duration::from_secs(1_799_000_000);
+    let mut city_writer = Writer::builder("Test-City")
+        .ip_version(IpVersion::V4)
+        .build_epoch(build_epoch)
+        .build();
+    city_writer
+        .insert(
+            "1.1.1.0/24".parse::<IpNet>().unwrap(),
+            &json!({
+                "country": {"iso_code": "US"},
+                "subdivisions": [{"iso_code": "CA", "names": {"en": "California"}}],
+                "city": {"names": {"en": "Example City"}}
+            }),
+        )
+        .unwrap();
+    std::fs::write(&city_db_path, city_writer.to_bytes().unwrap()).unwrap();
+    let mut asn_writer = Writer::builder("Test-ASN")
+        .ip_version(IpVersion::V4)
+        .build_epoch(build_epoch)
+        .build();
+    asn_writer
+        .insert(
+            "1.1.1.0/24".parse::<IpNet>().unwrap(),
+            &TestAsn {
+                autonomous_system_number: 64_500,
+                autonomous_system_organization: "Example Network",
+            },
+        )
+        .unwrap();
+    std::fs::write(&asn_db_path, asn_writer.to_bytes().unwrap()).unwrap();
     let guard_bind: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
     let guard_status: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
     let guard_config: lieshees_guard::GuardConfig = serde_json::from_value(json!({
@@ -120,7 +161,13 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
             "source_mode": "pseudonymous",
             "pseudonym_key_id": "insp-v1",
             "trusted_proxies": ["127.0.0.1"],
-            "retention": {"days": 30}
+            "retention": {"days": 30},
+            "geoip": {
+                "city_db_path": city_db_path,
+                "asn_db_path": asn_db_path,
+                "max_age_days": 45,
+                "source_label": "test-lite"
+            }
         }
     }))
     .unwrap();
@@ -201,6 +248,46 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
         )
         .unwrap();
     assert_eq!(reserved, 1);
+    let geo: (String, String, String, String, i64, String, String) = conn
+        .query_row(
+            "SELECT geo_status, country_code, region, city, asn, asn_org, enrichment_source
+             FROM inspection_observations WHERE source_status = 'resolved'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        geo,
+        (
+            "ok".into(),
+            "US".into(),
+            "California".into(),
+            "Example City".into(),
+            64_500,
+            "Example Network".into(),
+            "test-lite".into()
+        )
+    );
+    let db_build: Option<String> = conn
+        .query_row(
+            "SELECT db_build FROM inspection_observations WHERE source_status = 'resolved'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(db_build
+        .as_deref()
+        .is_some_and(|value| value.starts_with("city=") && value.contains(";asn=")));
     let rows: String = conn
         .query_row(
             "SELECT group_concat(event_id || '|' || source_mode || '|' || source_status || '|' ||

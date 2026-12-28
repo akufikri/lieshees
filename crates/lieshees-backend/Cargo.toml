@@ -33,6 +33,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 lieshees-guard = { path = "../lieshees-guard" }
+mmdb-writer = "0.1"
 reqwest.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true

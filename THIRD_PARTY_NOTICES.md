@@ -18,6 +18,19 @@ component remains under its own license.
   [`src/app/fonts/LUCIDE-LICENSE`](src/app/fonts/LUCIDE-LICENSE). Upstream:
   <https://lucide.dev/license>.
 
+## External data (not bundled)
+
+- **IP2Location LITE** (component: IP2Location LITE DB11 and IP2Location ASN
+  LITE offline MMDB databases, when supplied by the operator): Copyright
+  2001-2026 Hexasoft Development Sdn. Bhd. Licensed under the Creative Commons
+  Attribution-ShareAlike 4.0 International License:
+  <https://creativecommons.org/licenses/by-sa/4.0/>. Attribution: "Lieshees
+  uses the IP2Location LITE database for IP geolocation.
+  https://www.ip2location.com" and "Lieshees uses the IP2Location ASN LITE
+  database for autonomous system lookup. https://www.ip2location.com". Database
+  files are not committed to this repository; the license and attribution
+  apply when operators use or redistribute them.
+
 ## Dependencies
 
 - Rust crates are resolved in [`Cargo.lock`](Cargo.lock).

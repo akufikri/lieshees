@@ -651,3 +651,102 @@ async fn graceful_shutdown_closes_public_listener() {
         "listener should be closed after shutdown"
     );
 }
+
+fn inspection_config(trusted: bool) -> lieshees_core::inspection::InspectionConfig {
+    let mut inspection = lieshees_core::inspection::InspectionConfig {
+        enabled: true,
+        source_mode: lieshees_core::inspection::InspectionSourceMode::Pseudonymous,
+        trusted_proxies: if trusted {
+            vec!["127.0.0.1".parse().unwrap()]
+        } else {
+            Vec::new()
+        },
+        pseudonym_key_id: Some("insp-v1".into()),
+        ..lieshees_core::inspection::InspectionConfig::default()
+    };
+    inspection.retention.days = Some(30);
+    inspection
+}
+
+#[tokio::test]
+async fn geoip_missing_corrupt_and_spoofed_headers_keep_proxying() {
+    let tmp = TempDir::new();
+    let upstream = spawn_echo_upstream("upstream-a").await;
+    let snapshot_path = tmp.path().join("snapshot.json");
+    write_snapshot(&snapshot_path, 1, &[("a.test", upstream.addr)]);
+    let inspection_key_path = tmp.path().join("inspection.key");
+    std::fs::write(&inspection_key_path, [7u8; 32]).unwrap();
+
+    let mut missing_config = config(snapshot_path.clone(), None);
+    missing_config.inspection = inspection_config(true);
+    missing_config.inspection_pseudonym_key_path = Some(inspection_key_path.clone());
+    missing_config.inspection.geoip.city_db_path = Some(tmp.path().join("missing-city.mmdb"));
+    missing_config.inspection.geoip.asn_db_path = Some(tmp.path().join("missing-asn.mmdb"));
+    let guard = start(missing_config).await.unwrap();
+    let response = raw_http(
+        guard.public_addr(),
+        "GET /geo HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 1.1.1.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(response.status, 200, "headers: {}", response.head);
+    let metrics = raw_http(guard.status_addr(), &get_request("localhost", "/metrics")).await;
+    assert!(
+        metrics.body.contains("lieshees_geoip_missing_db_total 1"),
+        "{}",
+        metrics.body
+    );
+    guard.shutdown().await.unwrap();
+
+    let corrupt_city = tmp.path().join("corrupt-city.mmdb");
+    let corrupt_asn = tmp.path().join("corrupt-asn.mmdb");
+    std::fs::write(&corrupt_city, b"not mmdb").unwrap();
+    std::fs::write(&corrupt_asn, b"not mmdb").unwrap();
+    let mut corrupt_config = config(snapshot_path.clone(), None);
+    corrupt_config.inspection = inspection_config(true);
+    corrupt_config.inspection_pseudonym_key_path = Some(inspection_key_path.clone());
+    corrupt_config.inspection.geoip.city_db_path = Some(corrupt_city);
+    corrupt_config.inspection.geoip.asn_db_path = Some(corrupt_asn);
+    let guard = start(corrupt_config).await.unwrap();
+    let response = raw_http(
+        guard.public_addr(),
+        "GET /geo HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 1.1.1.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(response.status, 200, "headers: {}", response.head);
+    let metrics = raw_http(guard.status_addr(), &get_request("localhost", "/metrics")).await;
+    assert!(
+        metrics
+            .body
+            .contains("lieshees_geoip_lookup_failed_total 1"),
+        "{}",
+        metrics.body
+    );
+    guard.shutdown().await.unwrap();
+
+    let mut untrusted_config = config(snapshot_path, None);
+    untrusted_config.inspection = inspection_config(false);
+    untrusted_config.inspection_pseudonym_key_path = Some(inspection_key_path);
+    untrusted_config.inspection.geoip.city_db_path = Some(tmp.path().join("missing-city.mmdb"));
+    untrusted_config.inspection.geoip.asn_db_path = Some(tmp.path().join("missing-asn.mmdb"));
+    let guard = start(untrusted_config).await.unwrap();
+    let response = raw_http(
+        guard.public_addr(),
+        "GET /geo HTTP/1.1\r\nHost: a.test\r\nX-Forwarded-For: 1.1.1.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(response.status, 200, "headers: {}", response.head);
+    let metrics = raw_http(guard.status_addr(), &get_request("localhost", "/metrics")).await;
+    assert!(
+        metrics
+            .body
+            .contains("lieshees_geoip_private_or_reserved_total 1"),
+        "{}",
+        metrics.body
+    );
+    assert!(
+        metrics.body.contains("lieshees_geoip_missing_db_total 0"),
+        "{}",
+        metrics.body
+    );
+    guard.shutdown().await.unwrap();
+}
