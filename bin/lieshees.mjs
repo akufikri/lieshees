@@ -330,7 +330,7 @@ function ensureAdmin() {
   }
   const password = process.env.LIESHEES_ADMIN_PASSWORD || randomPassword();
   if (password.length < 12) die("Admin password must be at least 12 characters.");
-  log(`Creating admin user '${ADMIN_USERNAME}'...`);
+  log("Creating admin user...");
   const res = spawnSync(
     BACKEND_BIN,
     ["create-admin", "--config", CONFIG, "--username", ADMIN_USERNAME],
@@ -357,7 +357,6 @@ function printAdminNotice(admin) {
   if (!admin.created) return;
   log("");
   log("First-run admin created:");
-  log(`  Username: ${ADMIN_USERNAME}`);
   log(`  Credentials, TOTP secret and recovery codes: ${ADMIN_FILE}`);
   log(`  Keep ${ADMIN_FILE} private; secrets are shown only at creation.`);
 }
