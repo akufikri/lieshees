@@ -143,6 +143,12 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
             for marker in ["private-path-marker", "query-marker", "header-marker"] {
                 assert!(!text.contains(marker), "private marker in telemetry");
             }
+            for event in items {
+                assert_eq!(event["action"], "observe");
+                assert_eq!(event["risk_state"], "evaluated");
+                assert!(event["risk"].is_number(), "risk missing: {event}");
+                assert!(event["rule_ids"].is_array(), "rule ids missing: {event}");
+            }
             break;
         }
         assert!(

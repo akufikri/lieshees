@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
 use http::header::{
@@ -23,6 +23,9 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use lieshees_core::challenge::{
     canonicalize_request_path, is_challenge_api_path, verify_clearance, ChallengeTrigger,
+};
+use lieshees_core::scoring::{
+    route_label_for_scope, RequestSignals, RiskEngine, RiskEvaluation, RiskState,
 };
 use lieshees_core::{
     canonical_hostname, canonicalize_host_header, SnapshotError, ValidatedSnapshot,
@@ -199,6 +202,7 @@ struct GuardState {
     connections: Arc<Semaphore>,
     counters: Counters,
     replay_cache: ReplayCache,
+    risk_engine: Mutex<RiskEngine>,
     telemetry: Option<Telemetry>,
 }
 
@@ -241,6 +245,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         connections,
         counters: Counters::default(),
         replay_cache: ReplayCache::default(),
+        risk_engine: Mutex::new(RiskEngine::default()),
         telemetry,
     });
 
@@ -762,14 +767,20 @@ async fn handle_proxy(
     };
     if req.method() == Method::CONNECT {
         let response = error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
+        let risk_eval = evaluate_request_risk(&state, &snapshot, &host, "other", method, &req);
         record_telemetry(
             &state,
-            &host,
-            method,
-            snapshot.version(),
-            started,
-            "rejected",
             &response,
+            TelemetryMeta {
+                host: &host,
+                method,
+                snapshot_version: snapshot.version(),
+                started,
+                outcome: "rejected",
+                route_label: "other",
+                action: "observe",
+                risk: &risk_eval,
+            },
         );
         return response;
     }
@@ -777,14 +788,20 @@ async fn handle_proxy(
         Ok(path) => path,
         Err(_) => {
             let response = error_response(StatusCode::BAD_REQUEST, "Invalid request path");
+            let risk_eval = evaluate_request_risk(&state, &snapshot, &host, "other", method, &req);
             record_telemetry(
                 &state,
-                &host,
-                method,
-                snapshot.version(),
-                started,
-                "rejected",
                 &response,
+                TelemetryMeta {
+                    host: &host,
+                    method,
+                    snapshot_version: snapshot.version(),
+                    started,
+                    outcome: "rejected",
+                    route_label: "other",
+                    action: "observe",
+                    risk: &risk_eval,
+                },
             );
             return response;
         }
@@ -795,14 +812,20 @@ async fn handle_proxy(
             "Protocol upgrade is not supported",
         );
         if !is_challenge_api_path(&path) && !path.starts_with("/internal/") && path != "/internal" {
+            let risk_eval = evaluate_request_risk(&state, &snapshot, &host, "other", method, &req);
             record_telemetry(
                 &state,
-                &host,
-                method,
-                snapshot.version(),
-                started,
-                "rejected",
                 &response,
+                TelemetryMeta {
+                    host: &host,
+                    method,
+                    snapshot_version: snapshot.version(),
+                    started,
+                    outcome: "rejected",
+                    route_label: "other",
+                    action: "observe",
+                    risk: &risk_eval,
+                },
             );
         }
         return response;
@@ -867,8 +890,22 @@ async fn handle_proxy(
         };
     }
 
+    let matched_scope = snapshot
+        .challenge_for(&host)
+        .and_then(|rule| rule.matched_scope(&path))
+        .map(str::to_owned);
+    let route_label = matched_scope
+        .as_deref()
+        .map(route_label_for_scope)
+        .unwrap_or_else(|| "other".to_owned());
+    let risk_eval = evaluate_request_risk(&state, &snapshot, &host, &route_label, method, &req);
+    let mut action = if snapshot.challenge_for(&host).is_some() && matched_scope.is_some() {
+        "allow"
+    } else {
+        "observe"
+    };
     if let Some(rule) = snapshot.challenge_for(&host) {
-        if rule.matched_scope(&path).is_some() {
+        if matched_scope.is_some() {
             if snapshot.challenge_exemptions().matches_canonical(&path) {
                 state
                     .counters
@@ -878,7 +915,10 @@ async fn handle_proxy(
                 let triggered = match rule.trigger {
                     ChallengeTrigger::Always => true,
                     ChallengeTrigger::Managed => match rule.risk_threshold {
-                        Some(threshold) => request_risk(&req) >= threshold,
+                        Some(threshold) => {
+                            risk_eval.state == RiskState::Evaluated
+                                && risk_eval.score.unwrap_or(0.0) >= threshold
+                        }
                         None => true,
                     },
                 };
@@ -945,15 +985,21 @@ async fn handle_proxy(
                             .challenges_served_total
                             .fetch_add(1, Ordering::Relaxed);
                         let response = challenge_page_response(&state, StatusCode::FORBIDDEN);
+                        action = "challenge";
                         if !path.starts_with("/internal/") && path != "/internal" {
                             record_telemetry(
                                 &state,
-                                &host,
-                                method,
-                                snapshot.version(),
-                                started,
-                                "challenge",
                                 &response,
+                                TelemetryMeta {
+                                    host: &host,
+                                    method,
+                                    snapshot_version: snapshot.version(),
+                                    started,
+                                    outcome: "challenge",
+                                    route_label: &route_label,
+                                    action,
+                                    risk: &risk_eval,
+                                },
                             );
                         }
                         return response;
@@ -1006,26 +1052,60 @@ async fn handle_proxy(
     if !path.starts_with("/internal/") && path != "/internal" {
         record_telemetry(
             &state,
-            &host,
-            method,
-            snapshot.version(),
-            started,
-            outcome,
             &response,
+            TelemetryMeta {
+                host: &host,
+                method,
+                snapshot_version: snapshot.version(),
+                started,
+                outcome,
+                route_label: &route_label,
+                action,
+                risk: &risk_eval,
+            },
         );
     }
     response
 }
 
-fn record_telemetry(
+fn evaluate_request_risk(
     state: &GuardState,
+    snapshot: &ValidatedSnapshot,
     host: &str,
+    route_label: &str,
+    method: &str,
+    req: &Request<Incoming>,
+) -> RiskEvaluation {
+    let rule = snapshot.scoring_for(host).cloned().unwrap_or_default();
+    let accept_missing = !req.headers().contains_key(ACCEPT);
+    let user_agent_missing = !req.headers().contains_key(USER_AGENT);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0);
+    let signals = RequestSignals {
+        method,
+        route_label,
+        accept_missing,
+        user_agent_missing,
+        now_ms,
+    };
+    let mut engine = state.risk_engine.lock().unwrap_or_else(|e| e.into_inner());
+    engine.evaluate(&rule, host, &signals)
+}
+
+struct TelemetryMeta<'a> {
+    host: &'a str,
     method: &'static str,
     snapshot_version: u64,
     started: std::time::Instant,
     outcome: &'static str,
-    response: &Response<ProxyBody>,
-) {
+    route_label: &'a str,
+    action: &'static str,
+    risk: &'a RiskEvaluation,
+}
+
+fn record_telemetry(state: &GuardState, response: &Response<ProxyBody>, meta: TelemetryMeta<'_>) {
     let Some(telemetry) = &state.telemetry else {
         return;
     };
@@ -1037,13 +1117,17 @@ fn record_telemetry(
     telemetry.enqueue(Event {
         id: uuid::Uuid::new_v4().to_string(),
         occurred_at,
-        hostname: host.to_owned(),
-        method,
-        route_label: "other",
+        hostname: meta.host.to_owned(),
+        method: meta.method,
+        route_label: meta.route_label.to_owned(),
         status_class: Some(response.status().as_u16() / 100),
-        duration_ms: Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64),
-        outcome,
-        snapshot_version,
+        duration_ms: Some(meta.started.elapsed().as_millis().min(u64::MAX as u128) as u64),
+        outcome: meta.outcome,
+        snapshot_version: meta.snapshot_version,
+        action: meta.action,
+        risk: meta.risk.score,
+        risk_state: meta.risk.state.as_str(),
+        rule_ids: meta.risk.reason_ids.clone(),
     });
 }
 
@@ -1077,23 +1161,6 @@ fn clearance_cookie_name(secure: bool) -> &'static str {
     } else {
         "lieshees_clearance"
     }
-}
-
-fn request_risk(req: &Request<Incoming>) -> f64 {
-    let mut risk: f64 = 0.0;
-    if !matches!(
-        req.method(),
-        &Method::GET | &Method::HEAD | &Method::OPTIONS
-    ) {
-        risk += 0.4;
-    }
-    if !req.headers().contains_key(ACCEPT) {
-        risk += 0.3;
-    }
-    if !req.headers().contains_key(USER_AGENT) {
-        risk += 0.3;
-    }
-    risk.min(1.0)
 }
 
 fn challenge_error(

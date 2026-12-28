@@ -1,5 +1,6 @@
 pub mod challenge;
 pub mod inspection;
+pub mod scoring;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -38,6 +39,8 @@ struct DomainDoc {
     upstream: String,
     #[serde(default)]
     challenge: Option<challenge::ChallengeRule>,
+    #[serde(default)]
+    scoring: Option<scoring::ScoringRule>,
 }
 
 /// Validated, immutable Guard policy snapshot.
@@ -47,6 +50,7 @@ pub struct ValidatedSnapshot {
     expires_at: OffsetDateTime,
     routes: HashMap<String, String>,
     challenges: HashMap<String, challenge::ChallengeRule>,
+    scoring: HashMap<String, scoring::ScoringRule>,
     clearance_keys: HashMap<String, VerifyingKey>,
     challenge_exemptions: challenge::ChallengeExemptions,
 }
@@ -66,6 +70,7 @@ impl ValidatedSnapshot {
 
         let mut routes = HashMap::with_capacity(doc.domains.len());
         let mut challenges = HashMap::new();
+        let mut scoring = HashMap::new();
         for domain in doc.domains {
             let host =
                 canonical_hostname(&domain.hostname).map_err(|source| SnapshotError::Hostname {
@@ -82,6 +87,10 @@ impl ValidatedSnapshot {
             if let Some(rule) = domain.challenge {
                 rule.validate().map_err(SnapshotError::Challenge)?;
                 challenges.insert(host.clone(), rule);
+            }
+            if let Some(rule) = domain.scoring {
+                rule.validate().map_err(SnapshotError::Scoring)?;
+                scoring.insert(host.clone(), rule);
             }
             if routes.insert(host.clone(), origin).is_some() {
                 return Err(SnapshotError::DuplicateHost(host));
@@ -129,6 +138,7 @@ impl ValidatedSnapshot {
             expires_at: doc.expires_at,
             routes,
             challenges,
+            scoring,
             clearance_keys,
             challenge_exemptions: doc.challenge_exemptions,
         })
@@ -152,6 +162,10 @@ impl ValidatedSnapshot {
 
     pub fn challenge_for(&self, canonical_host: &str) -> Option<&challenge::ChallengeRule> {
         self.challenges.get(canonical_host)
+    }
+
+    pub fn scoring_for(&self, canonical_host: &str) -> Option<&scoring::ScoringRule> {
+        self.scoring.get(canonical_host)
     }
 
     pub fn clearance_keys(&self) -> &HashMap<String, VerifyingKey> {
@@ -189,6 +203,8 @@ pub enum SnapshotError {
     Upstream(String),
     #[error("invalid challenge configuration: {0}")]
     Challenge(String),
+    #[error("invalid scoring configuration: {0}")]
+    Scoring(String),
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -433,6 +449,14 @@ mod tests {
         let rule = snap.challenge_for("a.test").unwrap();
         assert_eq!(rule.paths, vec!["/protected/*"]);
         assert!(snap.clearance_keys().contains_key("clearance-v1"));
+
+        let scored = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","scoring":{"ttl_secs":120,"decay_half_life_secs":30,"repeat_threshold":0.4}}]}"#;
+        let snap = ValidatedSnapshot::parse(scored).unwrap();
+        let scoring = snap.scoring_for("a.test").unwrap();
+        assert_eq!(scoring.ttl_secs, 120);
+        assert_eq!(scoring.repeat_threshold, 0.4);
+        let bad_scoring = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","scoring":{"ttl_secs":0}}]}"#;
+        assert!(ValidatedSnapshot::parse(bad_scoring).is_err());
 
         let missing_keys = r#"{"version":2,"expires_at":"2099-01-01T00:00:00Z","domains":[{"hostname":"a.test","upstream":"http://127.0.0.1:9001","challenge":{"trigger":"always","paths":["/*"]}}]}"#;
         assert!(ValidatedSnapshot::parse(missing_keys).is_err());

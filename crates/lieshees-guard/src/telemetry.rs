@@ -23,11 +23,15 @@ pub(crate) struct Event {
     pub occurred_at: String,
     pub hostname: String,
     pub method: &'static str,
-    pub route_label: &'static str,
+    pub route_label: String,
     pub status_class: Option<u16>,
     pub duration_ms: Option<u64>,
     pub outcome: &'static str,
     pub snapshot_version: u64,
+    pub action: &'static str,
+    pub risk: Option<f64>,
+    pub risk_state: &'static str,
+    pub rule_ids: Vec<String>,
 }
 
 #[derive(Default)]
@@ -143,11 +147,15 @@ mod tests {
             occurred_at: "2026-12-26T00:00:00Z".into(),
             hostname: "example.com".into(),
             method: "GET",
-            route_label: "other",
+            route_label: "other".into(),
             status_class: Some(2),
             duration_ms: None,
             outcome: "upstream",
             snapshot_version: 1,
+            action: "observe",
+            risk: Some(0.0),
+            risk_state: "evaluated",
+            rule_ids: Vec::new(),
         }
     }
 
@@ -170,7 +178,27 @@ mod tests {
         assert_eq!(telemetry.metrics.lost.load(Ordering::Relaxed), 1);
         let value = serde_json::to_value(event()).unwrap();
         let object = value.as_object().unwrap();
-        assert_eq!(object.len(), 9);
+        assert_eq!(object.len(), 13);
+        let mut keys: Vec<_> = object.keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "action",
+                "duration_ms",
+                "hostname",
+                "id",
+                "method",
+                "occurred_at",
+                "outcome",
+                "risk",
+                "risk_state",
+                "route_label",
+                "rule_ids",
+                "snapshot_version",
+                "status_class",
+            ]
+        );
         for key in [
             "path",
             "query",

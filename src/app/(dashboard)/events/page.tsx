@@ -99,7 +99,10 @@ function EventDetailSheet({
               { label: "Snapshot version", value: event.snapshot_version ?? "—" },
               {
                 label: "Risk",
-                value: formatDecimal(event.risk, 2),
+                value:
+                  event.risk == null
+                    ? event.risk_state ?? "—"
+                    : `${formatDecimal(event.risk, 2)} (${event.risk_state ?? "unknown"})`,
               },
               {
                 label: "Rule IDs",

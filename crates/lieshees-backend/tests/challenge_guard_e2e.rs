@@ -113,7 +113,7 @@ async fn start_guard(
     backend_url: Option<String>,
     ancestors: Vec<String>,
 ) -> lieshees_guard::RunningGuard {
-    let guard_config: lieshees_guard::GuardConfig = serde_json::from_value(json!({
+    let mut value = json!({
         "bind": format!("127.0.0.1:{}", free_port()),
         "status_bind": format!("127.0.0.1:{}", free_port()),
         "snapshot_path": config.snapshot_path,
@@ -122,8 +122,12 @@ async fn start_guard(
         "upstream_timeout_ms": 2000,
         "challenge_backend_url": backend_url,
         "challenge_frame_ancestors": ancestors,
-    }))
-    .unwrap();
+    });
+    if let (Some(base), Some(token_path)) = (&backend_url, &config.telemetry_token_path) {
+        value["telemetry_url"] = json!(format!("{base}/internal/telemetry/events"));
+        value["telemetry_token_path"] = json!(token_path);
+    }
+    let guard_config: lieshees_guard::GuardConfig = serde_json::from_value(value).unwrap();
     lieshees_guard::start(guard_config).await.unwrap()
 }
 
@@ -156,6 +160,9 @@ async fn guard_trigger_clearance_interstitial_and_backend_failure_modes() {
     let dir = TempDir::new().unwrap();
     let mut config = base_config(dir.path());
     config.secure_cookies = false;
+    let telemetry_token_path = dir.path().join("telemetry.token");
+    std::fs::write(&telemetry_token_path, "01234567890123456789012345678901").unwrap();
+    config.telemetry_token_path = Some(telemetry_token_path);
     setup_admin(&config).await;
     let bearer = create_api_token(&config).await;
 
@@ -296,6 +303,53 @@ async fn guard_trigger_clearance_interstitial_and_backend_failure_modes() {
         assert!(!html.contains(forbidden), "leaked {forbidden}");
     }
     assert_eq!(upstream.hits.load(Ordering::SeqCst), 3);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let events: Value = client
+            .get(format!("{base}/api/v1/events"))
+            .bearer_auth(&bearer)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let items = events["items"].as_array().unwrap();
+        let clean = items.iter().find(|event| {
+            event["action"] == "allow"
+                && event["route_label"] == "protected.wildcard"
+                && event["risk"] == 0.0
+        });
+        let challenged = items.iter().find(|event| {
+            event["action"] == "challenge"
+                && event["outcome"] == "challenge"
+                && event["risk"] == 0.7
+                && event["risk_state"] == "evaluated"
+                && event["rule_ids"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| id == "method-non-read"))
+        });
+        if let (Some(clean), Some(challenged)) = (clean, challenged) {
+            assert!(clean["rule_ids"].as_array().unwrap().is_empty());
+            assert_eq!(challenged["route_label"], "protected.wildcard");
+            assert_eq!(challenged["snapshot_version"], 1);
+            let reasons = challenged["rule_ids"].as_array().unwrap();
+            assert!(reasons.iter().any(|id| id == "missing-user-agent"));
+            let text = events.to_string();
+            for marker in ["/protected/action", "content-type", "{\"x\":1}"] {
+                assert!(
+                    !text.contains(marker),
+                    "private marker in telemetry: {marker}"
+                );
+            }
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "scored guard events not stored: {events}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // Non-canonical paths must resolve to the same protected scope, never
     // bypass it and reach the upstream.

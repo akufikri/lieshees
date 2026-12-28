@@ -82,7 +82,8 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut recent_stmt = conn.prepare(
             "SELECT id, domain_id, occurred_at, rule_ids, action, risk, metadata, incident_id,
-                    hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version
+                    hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version,
+                    risk_state
              FROM events
              WHERE occurred_at >= ?1
              ORDER BY occurred_at DESC
@@ -108,6 +109,7 @@ async fn traffic_inner(state: Arc<AppState>) -> Result<Value, BackendError> {
                     "duration_ms": row.get::<_, Option<i64>>(12)?,
                     "outcome": row.get::<_, Option<String>>(13)?,
                     "snapshot_version": row.get::<_, Option<i64>>(14)?,
+                    "risk_state": row.get::<_, Option<String>>(15)?,
                 }))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -12,6 +12,12 @@ All notable changes to Lieshees are documented here.
   geo/ASN statuses with explicit missing/unknown values, retention metadata and
   backend config validation. Identified raw-IP mode remains gated on #7/#60 and
   baseline nine-field telemetry is unchanged when inspection is disabled.
+- Added explainable request scoring and decision context (#54): bounded
+  `ScoringRule` policy/snapshot configuration, deterministic reason IDs
+  (`method-non-read`, `missing-accept`, `missing-user-agent`, `repeat-risk`),
+  per-domain/route counters with TTL and score decay, route labels derived from
+  approved policy scopes, and event fields `action`, `risk`, `risk_state` and
+  `rule_ids` stored through backend schema v5 and shown in the events view.
 
 ## [0.2.0] - 2026-12-26
 

@@ -789,6 +789,7 @@ async fn challenge_policy_validation_and_observe_snapshot() {
         json!({"mode": "challenge", "challenge": {"trigger": "always", "paths": ["/x"], "risk_threshold": 2}}),
         json!({"mode": "challenge", "challenge": {"trigger": "always", "paths": ["/x"], "extra": 1}}),
         json!({"mode": "observe", "extra": 1}),
+        json!({"mode": "observe", "scoring": {"ttl_secs": 0}}),
     ] {
         let response = client
             .post(format!("{base}/api/v1/policies"))
@@ -827,6 +828,32 @@ async fn challenge_policy_validation_and_observe_snapshot() {
         serde_json::from_str(&std::fs::read_to_string(&config.snapshot_path).unwrap()).unwrap();
     assert!(snapshot["domains"][0].get("challenge").is_none());
     assert_eq!(snapshot["clearance_keys"][0]["algorithm"], "Ed25519");
+    let scored = client
+        .post(format!("{base}/api/v1/policies"))
+        .bearer_auth(&bearer)
+        .json(&json!({
+            "domain_id": domain_id,
+            "document": {"mode": "observe", "scoring": {"ttl_secs": 120}}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scored.status(), 201);
+    let scored: Value = scored.json().await.unwrap();
+    let scored_publish = client
+        .post(format!(
+            "{base}/api/v1/policies/{}/publish",
+            scored["id"].as_str().unwrap()
+        ))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(scored_publish.status(), 200);
+    let snapshot: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config.snapshot_path).unwrap()).unwrap();
+    assert_eq!(snapshot["domains"][0]["scoring"]["ttl_secs"], 120);
+    assert_eq!(snapshot["domains"][0]["scoring"]["repeat_threshold"], 0.5);
     assert_eq!(
         issue(&client, &base, None, "/protected/page")
             .await
