@@ -197,9 +197,30 @@ peer address. Enabling pseudonymous inspection requires a `pseudonym_key_id` and
 a bounded retention setting (`days` or `max_records`).
 
 Guard sees only traffic routed through it. Geo/ASN and client-class values are
-approximate context, not proof of identity or malicious intent. Capture and
-storage are implemented separately under #80; configuration currently validates
-the contract only.
+approximate context, not proof of identity or malicious intent.
+
+### Inspection capture and storage
+
+Inspection capture is opt-in in both the backend and Guard `inspection` config:
+set `enabled: true`, `source_mode: "pseudonymous"`, a `pseudonym_key_id`, and a
+bounded retention setting (`days` or `max_records`). Guard also needs
+`inspection_pseudonym_key_path` pointing to a private key file containing 32
+raw bytes or 64 hex characters. Source resolution uses the accepted peer or a
+trusted forwarding chain; private/reserved sources get an explicit
+`private_or_reserved` status, and public sources store only the keyed
+HMAC-SHA256 source key, never the raw IP. Malformed or missing context is
+recorded as explicit missing/unknown values.
+
+When inspection is enabled, Guard sends event payload version 2 with an
+embedded `InspectionObservation`; disabled mode keeps the existing baseline
+payload unchanged. The backend validates observation schema version, reason
+IDs, source key format, route label and forbidden fields, then stores one
+bounded row in the separate `inspection_observations` table (schema v6) linked
+to the baseline event. Duplicate event IDs are idempotent. Raw paths, queries,
+headers, cookies, bodies and source IPs are never stored; retention metadata
+(`retain_until`) is recorded for later cleanup. Existing telemetry spool rows
+and mixed old/new batches remain readable after upgrade. Admin query APIs for
+inspection rows remain future work (#83).
 
 ## Experimental decoy lab
 

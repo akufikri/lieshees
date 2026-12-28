@@ -12,10 +12,12 @@ use serde::Deserialize;
 use serde_json::json;
 use time::format_description::well_known::Rfc3339;
 
+use lieshees_core::inspection::InspectionObservation;
+
 use crate::api::AppState;
 use crate::crypto::{constant_time_eq, sha256_hex};
 use crate::error::{ApiError, BackendError};
-use crate::timeutil::format_ts;
+use crate::timeutil::{format_ts, now_rfc3339};
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_EVENTS: usize = 128;
@@ -65,6 +67,10 @@ struct Event {
     risk_state: Option<String>,
     #[serde(default)]
     rule_ids: Option<Vec<String>>,
+    #[serde(default)]
+    payload_version: Option<u8>,
+    #[serde(default)]
+    inspection: Option<InspectionObservation>,
 }
 
 impl Event {
@@ -143,8 +149,93 @@ impl Event {
                 return false;
             }
         }
+        match (self.payload_version, self.inspection.as_ref()) {
+            (None, None) => {}
+            (Some(2), Some(observation)) => {
+                if observation.validate().is_err()
+                    || observation.event_id != self.id
+                    || observation.route_label.as_str() != self.route_label
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
         true
     }
+}
+
+fn insert_inspection(
+    tx: &rusqlite::Transaction<'_>,
+    event_id: &str,
+    observation: &InspectionObservation,
+    received_at: &str,
+) -> Result<(), BackendError> {
+    let risk = observation.risk.as_ref();
+    let risk_reason_ids = risk
+        .map(|risk| serde_json::to_string(&risk.reason_ids))
+        .transpose()
+        .map_err(|e| BackendError::Internal(format!("reason id serialization failed: {e}")))?;
+    let geo = observation.geo.as_ref();
+    let (
+        geo_status,
+        country_code,
+        region,
+        city,
+        asn,
+        asn_org,
+        enrichment_source,
+        db_build,
+        looked_up_at,
+    ) = match geo {
+        Some(geo) => (
+            Some(geo.status.as_str()),
+            geo.country_code.as_deref(),
+            geo.region.as_deref(),
+            geo.city.as_deref(),
+            geo.asn.map(i64::from),
+            geo.asn_org.as_deref(),
+            geo.enrichment_source.as_deref(),
+            geo.db_build.as_deref(),
+            geo.looked_up_at.map(format_ts),
+        ),
+        None => (None, None, None, None, None, None, None, None, None),
+    };
+    tx.execute(
+        "INSERT INTO inspection_observations
+         (event_id, schema_version, source_mode, source_status, pseudonym_key_id, source_key,
+          client_class, route_label, risk_state, risk_score, risk_reason_ids, geo_status,
+          country_code, region, city, asn, asn_org, enrichment_source, db_build, looked_up_at,
+          retain_until, received_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18, ?19, ?20, ?21, ?22)
+         ON CONFLICT(event_id) DO NOTHING",
+        params![
+            event_id,
+            i64::from(observation.schema_version),
+            observation.source_mode.as_str(),
+            observation.source_status.as_str(),
+            observation.pseudonym_key_id.as_deref(),
+            observation.source_key.as_deref(),
+            observation.client_class.map(|class| class.as_str()),
+            observation.route_label.as_str(),
+            risk.map(|risk| risk.state.as_str()),
+            risk.and_then(|risk| risk.score).map(i64::from),
+            risk_reason_ids,
+            geo_status,
+            country_code,
+            region,
+            city,
+            asn,
+            asn_org,
+            enrichment_source,
+            db_build,
+            looked_up_at,
+            observation.retain_until.map(format_ts),
+            received_at,
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request) -> Response {
@@ -183,6 +274,15 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
     {
         return ApiError::validation_failed("invalid telemetry batch").into_response();
     }
+    if batch.events.iter().any(|event| {
+        event.inspection.as_ref().is_some_and(|observation| {
+            !state.config.inspection.enabled
+                || observation.source_mode != state.config.inspection.source_mode
+        })
+    }) {
+        return ApiError::validation_failed("inspection is not enabled for this backend")
+            .into_response();
+    }
     let count = batch.events.len();
     let result = state.db.run(move |conn| {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -202,6 +302,7 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
         if new_events > 0 && stored.saturating_add(new_events) > MAX_STORED_EVENTS {
             return Ok(false);
         }
+        let received_at = now_rfc3339();
         for event in batch.events {
             let domain: Option<String> = tx.query_row(
                 "SELECT id FROM domains WHERE hostname = ?1 AND verification_state = 'verified' AND status = 'active'",
@@ -214,11 +315,15 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|e| BackendError::Internal(format!("rule id serialization failed: {e}")))?;
+            let event_id = event.id.clone();
             tx.execute(
                 "INSERT INTO events (id, domain_id, occurred_at, rule_ids, action, risk, risk_state, hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(id) DO NOTHING",
-                params![event.id, domain, event.occurred_at, rule_ids, event.action, event.risk, event.risk_state, event.hostname, event.method, event.route_label, event.status_class, event.duration_ms, event.outcome, event.snapshot_version],
+                params![event_id, domain, event.occurred_at, rule_ids, event.action, event.risk, event.risk_state, event.hostname, event.method, event.route_label, event.status_class, event.duration_ms, event.outcome, event.snapshot_version],
             )?;
+            if let Some(observation) = &event.inspection {
+                insert_inspection(&tx, &event_id, observation, &received_at)?;
+            }
         }
         tx.commit()?;
         Ok(true)

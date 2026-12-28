@@ -24,6 +24,11 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use lieshees_core::challenge::{
     canonicalize_request_path, is_challenge_api_path, verify_clearance, ChallengeTrigger,
 };
+use lieshees_core::inspection::{
+    is_private_or_reserved, pseudonymous_source_key, resolve_source_ip, ClientClass,
+    InspectionObservation, ReasonId, RiskContext, RiskState as InspectionRiskState, RouteLabel,
+    SourceStatus, INSPECTION_SCHEMA_VERSION,
+};
 use lieshees_core::scoring::{
     route_label_for_scope, RequestSignals, RiskEngine, RiskEvaluation, RiskState,
 };
@@ -151,6 +156,7 @@ struct Counters {
     clearance_accepted_total: AtomicU64,
     clearance_rejected_total: AtomicU64,
     clearance_replay_rejected_total: AtomicU64,
+    inspection_observations_total: AtomicU64,
 }
 
 const REPLAY_CACHE_MAX: usize = 4096;
@@ -203,11 +209,13 @@ struct GuardState {
     counters: Counters,
     replay_cache: ReplayCache,
     risk_engine: Mutex<RiskEngine>,
+    inspection_secret: Option<Vec<u8>>,
     telemetry: Option<Telemetry>,
 }
 
 pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
     config.validate()?;
+    let inspection_secret = load_inspection_secret(&config)?;
     let now = OffsetDateTime::now_utc();
     let snapshot = load_snapshot(&config.snapshot_path, now).await?;
     let snapshot_store = Arc::new(SnapshotStore::new(config.snapshot_path.clone(), snapshot));
@@ -246,6 +254,7 @@ pub async fn start(config: GuardConfig) -> Result<RunningGuard, GuardError> {
         counters: Counters::default(),
         replay_cache: ReplayCache::default(),
         risk_engine: Mutex::new(RiskEngine::default()),
+        inspection_secret,
         telemetry,
     });
 
@@ -765,6 +774,15 @@ async fn handle_proxy(
         Method::OPTIONS => "OPTIONS",
         _ => "OTHER",
     };
+    let inspection_source = state.config.inspection.enabled.then(|| {
+        let forwarded = single_forwarded_for(req.headers());
+        resolve_source_ip(
+            peer.ip(),
+            forwarded,
+            &state.config.inspection.trusted_proxies,
+        )
+        .ip
+    });
     if req.method() == Method::CONNECT {
         let response = error_response(StatusCode::NOT_IMPLEMENTED, "CONNECT is not supported");
         let risk_eval = evaluate_request_risk(&state, &snapshot, &host, "other", method, &req);
@@ -780,6 +798,7 @@ async fn handle_proxy(
                 route_label: "other",
                 action: "observe",
                 risk: &risk_eval,
+                source_ip: inspection_source,
             },
         );
         return response;
@@ -801,6 +820,7 @@ async fn handle_proxy(
                     route_label: "other",
                     action: "observe",
                     risk: &risk_eval,
+                    source_ip: inspection_source,
                 },
             );
             return response;
@@ -825,6 +845,7 @@ async fn handle_proxy(
                     route_label: "other",
                     action: "observe",
                     risk: &risk_eval,
+                    source_ip: inspection_source,
                 },
             );
         }
@@ -999,6 +1020,7 @@ async fn handle_proxy(
                                     route_label: &route_label,
                                     action,
                                     risk: &risk_eval,
+                                    source_ip: inspection_source,
                                 },
                             );
                         }
@@ -1062,6 +1084,7 @@ async fn handle_proxy(
                 route_label: &route_label,
                 action,
                 risk: &risk_eval,
+                source_ip: inspection_source,
             },
         );
     }
@@ -1103,6 +1126,143 @@ struct TelemetryMeta<'a> {
     route_label: &'a str,
     action: &'static str,
     risk: &'a RiskEvaluation,
+    source_ip: Option<std::net::IpAddr>,
+}
+
+fn load_inspection_secret(config: &GuardConfig) -> Result<Option<Vec<u8>>, GuardError> {
+    if !config.inspection.enabled {
+        return Ok(None);
+    }
+    let path = config
+        .inspection_pseudonym_key_path
+        .as_ref()
+        .ok_or_else(|| {
+            GuardError::Config(ConfigError::Invalid(
+                "inspection_pseudonym_key_path is required".into(),
+            ))
+        })?;
+    let bytes = std::fs::read(path).map_err(|e| {
+        GuardError::Config(ConfigError::Invalid(format!(
+            "failed to read inspection pseudonym key: {e}"
+        )))
+    })?;
+    if bytes.len() == 32 {
+        return Ok(Some(bytes));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|_| {
+        GuardError::Config(ConfigError::Invalid(
+            "inspection pseudonym key must be 32 raw bytes or 64 hex characters".into(),
+        ))
+    })?;
+    let trimmed = text.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let bytes = trimmed.as_bytes();
+        let mut key = Vec::with_capacity(32);
+        for index in (0..bytes.len()).step_by(2) {
+            let Some(hi) = hex_value(bytes[index]) else {
+                return Err(GuardError::Config(ConfigError::Invalid(
+                    "inspection pseudonym key contains invalid hex".into(),
+                )));
+            };
+            let Some(lo) = hex_value(bytes[index + 1]) else {
+                return Err(GuardError::Config(ConfigError::Invalid(
+                    "inspection pseudonym key contains invalid hex".into(),
+                )));
+            };
+            key.push((hi << 4) | lo);
+        }
+        return Ok(Some(key));
+    }
+    Err(GuardError::Config(ConfigError::Invalid(
+        "inspection pseudonym key must be 32 raw bytes or 64 hex characters".into(),
+    )))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn single_forwarded_for(headers: &HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("x-forwarded-for").iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    first.to_str().ok()
+}
+
+fn inspection_risk(risk: &RiskEvaluation) -> RiskContext {
+    let (state, score, reason_ids) = match (risk.state, risk.score) {
+        (RiskState::Evaluated, Some(score)) => (
+            InspectionRiskState::Evaluated,
+            Some((score.clamp(0.0, 1.0) * 1000.0).round() as u16),
+            risk.reason_ids
+                .iter()
+                .filter_map(|id| ReasonId::parse(id).ok())
+                .collect(),
+        ),
+        (RiskState::Unknown, _) => (InspectionRiskState::Unknown, None, Vec::new()),
+        _ => (InspectionRiskState::NotEvaluated, None, Vec::new()),
+    };
+    RiskContext {
+        state,
+        score,
+        reason_ids,
+    }
+}
+
+fn build_inspection_observation(
+    state: &GuardState,
+    event_id: &str,
+    meta: &TelemetryMeta<'_>,
+) -> Option<InspectionObservation> {
+    if !state.config.inspection.enabled {
+        return None;
+    }
+    let key_id = state.config.inspection.pseudonym_key_id.as_deref();
+    let (source_status, pseudonym_key_id, source_key) = match meta.source_ip {
+        Some(ip) if is_private_or_reserved(ip) => (SourceStatus::PrivateOrReserved, None, None),
+        Some(ip) => match (&state.inspection_secret, key_id) {
+            (Some(secret), Some(key_id)) => match pseudonymous_source_key(secret, key_id, ip) {
+                Ok(key) => (SourceStatus::Resolved, Some(key_id.to_owned()), Some(key)),
+                Err(_) => (SourceStatus::Unknown, None, None),
+            },
+            _ => (SourceStatus::Missing, None, None),
+        },
+        None => (SourceStatus::Missing, None, None),
+    };
+    let route_label = RouteLabel::parse(meta.route_label).unwrap_or_else(|_| RouteLabel::other());
+    let retain_until = state
+        .config
+        .inspection
+        .retention
+        .days
+        .map(|days| OffsetDateTime::now_utc() + time::Duration::days(i64::from(days)));
+    let observation = InspectionObservation {
+        schema_version: INSPECTION_SCHEMA_VERSION,
+        event_id: event_id.to_owned(),
+        source_mode: state.config.inspection.source_mode,
+        source_status,
+        pseudonym_key_id,
+        source_key,
+        client_class: Some(ClientClass::Unknown),
+        route_label,
+        risk: Some(inspection_risk(meta.risk)),
+        geo: None,
+        retain_until,
+    };
+    match observation.validate() {
+        Ok(()) => Some(observation),
+        Err(error) => {
+            warn!(%error, "inspection observation invalid; dropping");
+            None
+        }
+    }
 }
 
 fn record_telemetry(state: &GuardState, response: &Response<ProxyBody>, meta: TelemetryMeta<'_>) {
@@ -1114,8 +1274,17 @@ fn record_telemetry(state: &GuardState, response: &Response<ProxyBody>, meta: Te
         telemetry.metrics.lost.fetch_add(1, Ordering::Relaxed);
         return;
     };
+    let event_id = uuid::Uuid::new_v4().to_string();
+    let inspection = build_inspection_observation(state, &event_id, &meta);
+    if inspection.is_some() {
+        state
+            .counters
+            .inspection_observations_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+    let payload_version = inspection.as_ref().map(|_| 2);
     telemetry.enqueue(Event {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: event_id,
         occurred_at,
         hostname: meta.host.to_owned(),
         method: meta.method,
@@ -1128,6 +1297,8 @@ fn record_telemetry(state: &GuardState, response: &Response<ProxyBody>, meta: Te
         risk: meta.risk.score,
         risk_state: meta.risk.state.as_str(),
         rule_ids: meta.risk.reason_ids.clone(),
+        payload_version,
+        inspection,
     });
 }
 
@@ -1636,7 +1807,9 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
          lieshees_challenge_api_errors_total {}\n\
          lieshees_clearance_accepted_total {}\n\
          lieshees_clearance_rejected_total {}\n\
-         lieshees_clearance_replay_rejected_total {}\n",
+         lieshees_clearance_replay_rejected_total {}\n\
+         lieshees_inspection_enabled {}\n\
+         lieshees_inspection_observations_total {}\n",
         snapshot.version(),
         expired,
         snapshot.domain_count(),
@@ -1657,6 +1830,8 @@ fn metrics_response(state: &GuardState) -> Response<ProxyBody> {
         c.clearance_accepted_total.load(Ordering::Relaxed),
         c.clearance_rejected_total.load(Ordering::Relaxed),
         c.clearance_replay_rejected_total.load(Ordering::Relaxed),
+        u8::from(state.config.inspection.enabled),
+        c.inspection_observations_total.load(Ordering::Relaxed),
     );
     let body = if let Some(telemetry) = &state.telemetry {
         format!("{body}lieshees_telemetry_matched_total {}\nlieshees_telemetry_queued {}\nlieshees_telemetry_accepted_total {}\nlieshees_telemetry_lost_total {}\nlieshees_telemetry_unknown_total {}\n",

@@ -55,6 +55,10 @@ struct SafeEvent {
     risk_state: String,
     #[serde(default)]
     rule_ids: Vec<String>,
+    #[serde(default)]
+    payload_version: Option<u8>,
+    #[serde(default)]
+    inspection: Option<lieshees_core::inspection::InspectionObservation>,
 }
 impl SafeEvent {
     fn valid(&self, id: &str) -> bool {
@@ -103,6 +107,15 @@ impl SafeEvent {
                 .rule_ids
                 .iter()
                 .all(|id| lieshees_core::scoring::is_valid_reason_id(id))
+            && match (self.payload_version, self.inspection.as_ref()) {
+                (None, None) => true,
+                (Some(2), Some(observation)) => {
+                    observation.validate().is_ok()
+                        && observation.event_id == self.id
+                        && observation.route_label.as_str() == self.route_label
+                }
+                _ => false,
+            }
     }
 }
 
@@ -334,6 +347,8 @@ mod tests {
             risk: Some(0.0),
             risk_state: "evaluated",
             rule_ids: Vec::new(),
+            payload_version: None,
+            inspection: None,
         }
     }
 
@@ -350,6 +365,53 @@ mod tests {
             FULL
         );
         assert_ne!(io_error(std::io::Error::other("full")), FULL);
+    }
+
+    #[test]
+    fn accepts_v1_and_v2_payloads_and_rejects_malformed_inspection() {
+        let old = event();
+        let old_json = serde_json::to_string(&old).unwrap();
+        assert!(!old_json.contains("payload_version"));
+        assert!(!old_json.contains("inspection"));
+        let safe: SafeEvent = serde_json::from_str(&old_json).unwrap();
+        assert!(safe.valid(&old.id));
+
+        let mut v2 = event();
+        let mut observation = lieshees_core::inspection::InspectionObservation {
+            schema_version: lieshees_core::inspection::INSPECTION_SCHEMA_VERSION,
+            event_id: old.id.clone(),
+            source_mode: lieshees_core::inspection::InspectionSourceMode::Pseudonymous,
+            source_status: lieshees_core::inspection::SourceStatus::PrivateOrReserved,
+            pseudonym_key_id: None,
+            source_key: None,
+            client_class: Some(lieshees_core::inspection::ClientClass::Unknown),
+            route_label: lieshees_core::inspection::RouteLabel::parse("other").unwrap(),
+            risk: Some(lieshees_core::inspection::RiskContext {
+                state: lieshees_core::inspection::RiskState::Evaluated,
+                score: Some(0),
+                reason_ids: Vec::new(),
+            }),
+            geo: None,
+            retain_until: None,
+        };
+        observation.event_id = v2.id.clone();
+        v2.payload_version = Some(2);
+        v2.inspection = Some(observation);
+        let v2_json = serde_json::to_string(&v2).unwrap();
+        assert!(v2_json.contains("\"payload_version\":2"));
+        assert!(v2_json.contains("\"inspection\""));
+        let safe: SafeEvent = serde_json::from_str(&v2_json).unwrap();
+        assert!(safe.valid(&v2.id));
+
+        let mut mismatched = v2;
+        mismatched.inspection.as_mut().unwrap().event_id = uuid::Uuid::new_v4().to_string();
+        let mismatched_json = serde_json::to_string(&mismatched).unwrap();
+        let safe: SafeEvent = serde_json::from_str(&mismatched_json).unwrap();
+        assert!(!safe.valid(&mismatched.id));
+
+        let mut value: serde_json::Value = serde_json::from_str(&v2_json).unwrap();
+        value["inspection"]["raw_path"] = serde_json::json!("PRIVATE_MARKER");
+        assert!(serde_json::from_value::<SafeEvent>(value).is_err());
     }
 
     #[test]

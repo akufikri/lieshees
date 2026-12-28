@@ -128,6 +128,8 @@ fn config(snapshot_path: PathBuf, tls: Option<TlsFiles>) -> GuardConfig {
         telemetry_token_path: None,
         telemetry_spool_path: None,
         security_headers: SecurityHeadersConfig::default(),
+        inspection: lieshees_core::inspection::InspectionConfig::default(),
+        inspection_pseudonym_key_path: None,
     }
 }
 

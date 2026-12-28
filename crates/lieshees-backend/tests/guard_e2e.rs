@@ -33,6 +33,11 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     config.telemetry_token_path = Some(telemetry_token_path.clone());
     config.snapshot_ttl_secs = 30;
     config.snapshot_refresh_secs = 1;
+    config.inspection.enabled = true;
+    config.inspection.source_mode = lieshees_core::inspection::InspectionSourceMode::Pseudonymous;
+    config.inspection.pseudonym_key_id = Some("insp-v1".into());
+    config.inspection.retention.days = Some(30);
+    config.validate().unwrap();
     setup_admin(&config).await;
     let token = create_api_token(&config).await;
 
@@ -97,6 +102,8 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
     );
 
     // Start Guard on free ports pointed at the backend snapshot.
+    let inspection_key_path = dir.path().join("inspection.key");
+    std::fs::write(&inspection_key_path, [9u8; 32]).unwrap();
     let guard_bind: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
     let guard_status: std::net::SocketAddr = format!("127.0.0.1:{}", free_port()).parse().unwrap();
     let guard_config: lieshees_guard::GuardConfig = serde_json::from_value(json!({
@@ -107,6 +114,14 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
         "shutdown_grace_ms": 2000,
         "telemetry_url": format!("{base}/internal/telemetry/events"),
         "telemetry_token_path": telemetry_token_path,
+        "inspection_pseudonym_key_path": inspection_key_path,
+        "inspection": {
+            "enabled": true,
+            "source_mode": "pseudonymous",
+            "pseudonym_key_id": "insp-v1",
+            "trusted_proxies": ["127.0.0.1"],
+            "retention": {"days": 30}
+        }
     }))
     .unwrap();
     let guard = lieshees_guard::start(guard_config).await.unwrap();
@@ -122,6 +137,7 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
         ))
         .header("host", "app.example.test")
         .header("x-test-marker", "header-marker")
+        .header("x-forwarded-for", "1.1.1.1")
         .send()
         .await
         .unwrap();
@@ -157,6 +173,70 @@ async fn backend_publish_guard_routing_rollback_and_upstream_patch() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let conn = raw_conn(&config);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inspection_observations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 2);
+    let resolved: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inspection_observations
+             WHERE source_mode = 'pseudonymous' AND source_status = 'resolved'
+               AND pseudonym_key_id = 'insp-v1' AND length(source_key) = 64
+               AND client_class = 'unknown' AND risk_state = 'evaluated'
+               AND retain_until IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(resolved, 1);
+    let reserved: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM inspection_observations
+             WHERE source_status = 'private_or_reserved' AND source_key IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reserved, 1);
+    let rows: String = conn
+        .query_row(
+            "SELECT group_concat(event_id || '|' || source_mode || '|' || source_status || '|' ||
+                    COALESCE(source_key, '') || '|' || COALESCE(pseudonym_key_id, '') || '|' ||
+                    COALESCE(client_class, '') || '|' || route_label || '|' ||
+                    COALESCE(risk_state, '') || '|' || COALESCE(risk_score, -1) || '|' ||
+                    COALESCE(retain_until, '') || '|' || COALESCE(geo_status, ''), ';')
+             FROM inspection_observations",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rows.contains("private_or_reserved"));
+    assert!(rows.contains("resolved"));
+    for marker in [
+        "private-path-marker",
+        "query-marker",
+        "header-marker",
+        "1.1.1.1",
+    ] {
+        assert!(
+            !rows.contains(marker),
+            "private marker in inspection rows: {marker}"
+        );
+    }
+    drop(conn);
+    let events: Value = client
+        .get(format!("{base}/api/v1/events"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!events.to_string().contains("1.1.1.1"));
     let (status, _) = raw_http_get(guard_port, "unknown.example.test").await;
     assert_eq!(status, 421);
 
