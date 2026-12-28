@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -10,7 +10,7 @@ use lieshees_backend::{AdminCreated, BackendConfig, RunningBackend, TxtResolver}
 use rusqlite::Connection;
 use serde_json::Value;
 
-pub const PASSWORD: &str = "correct-horse-battery-staple";
+pub static PASSWORD: LazyLock<String> = LazyLock::new(|| format!("test-{}", uuid::Uuid::new_v4()));
 
 pub struct MockResolver {
     records: Mutex<HashMap<String, Vec<String>>>,
@@ -63,7 +63,9 @@ impl TxtResolver for MockResolver {
 }
 
 pub fn write_master_key(path: &Path) {
-    std::fs::write(path, [7u8; 32]).unwrap();
+    let mut key = [0u8; 32];
+    getrandom::getrandom(&mut key).unwrap();
+    std::fs::write(path, key).unwrap();
 }
 
 pub fn base_config(dir: &Path) -> BackendConfig {
@@ -111,7 +113,7 @@ pub async fn start_with_mock(
 }
 
 pub async fn setup_admin(config: &BackendConfig) -> AdminCreated {
-    lieshees_backend::create_admin(config, "admin", PASSWORD)
+    lieshees_backend::create_admin(config, "admin", PASSWORD.as_str())
         .await
         .expect("admin created")
 }
@@ -171,7 +173,7 @@ pub async fn login_totp(client: &reqwest::Client, base: &str, admin: &AdminCreat
         .post(format!("{base}/api/v1/auth/login"))
         .json(&serde_json::json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": current_code(&admin.totp_secret_base32),
         }))
         .send()
@@ -196,7 +198,7 @@ pub async fn login_recovery(
         .post(format!("{base}/api/v1/auth/login"))
         .json(&serde_json::json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "recovery_code": code,
         }))
         .send()

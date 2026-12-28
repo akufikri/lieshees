@@ -64,6 +64,11 @@ test("start, status, and stop work against an isolated runtime", async () => {
     assert.ok(fs.existsSync(path.join(runtime, "master.key")));
     assert.ok(fs.existsSync(path.join(runtime, "admin-bootstrap.txt")));
     assert.ok(fs.existsSync(path.join(runtime, "backend.pid")));
+    assert.doesNotMatch(`${started.stdout}\n${started.stderr}`, /test-admin-password-123/);
+    assert.match(
+      fs.readFileSync(path.join(runtime, "admin-bootstrap.txt"), "utf8"),
+      /Password: test-admin-password-123/,
+    );
     const tokenPath = path.join(runtime, "telemetry.token");
     assert.match(fs.readFileSync(tokenPath, "utf8"), /^[a-f0-9]{64}$/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(runtime, "config.json"), "utf8")).telemetry_token_path, tokenPath);

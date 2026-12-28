@@ -52,8 +52,9 @@ pub fn load_master_key(path: &Path) -> Result<MasterKey, BackendError> {
 
 pub fn parse_master_key_bytes(bytes: &[u8]) -> Result<MasterKey, BackendError> {
     if bytes.len() == 32 {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(bytes);
+        let key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| BackendError::Config("master key must be exactly 32 bytes".into()))?;
         return Ok(MasterKey::from_bytes(key));
     }
     let text = std::str::from_utf8(bytes)
@@ -64,9 +65,7 @@ pub fn parse_master_key_bytes(bytes: &[u8]) -> Result<MasterKey, BackendError> {
         if decoded.len() != 32 {
             return None;
         }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&decoded);
-        Some(key)
+        decoded.try_into().ok()
     }
     if let Some(key) = decode_key(&STANDARD, trimmed)
         .or_else(|| decode_key(&STANDARD_NO_PAD, trimmed))
@@ -98,8 +97,9 @@ pub fn encrypt_secret(
 ) -> Result<EncryptedSecret, BackendError> {
     let cipher = Aes256Gcm::new_from_slice(master.key_bytes())
         .map_err(|_| BackendError::Crypto("invalid AES-256 key length".into()))?;
-    let mut nonce_bytes = [0u8; 12];
-    random_bytes(&mut nonce_bytes)?;
+    let nonce_bytes: [u8; 12] = random_bytes_vec(12)?
+        .try_into()
+        .map_err(|_| BackendError::Crypto("invalid nonce length".into()))?;
     let nonce = Nonce::from(nonce_bytes);
     let ciphertext = cipher
         .encrypt(
@@ -305,20 +305,24 @@ pub fn generate_recovery_codes() -> Result<Vec<String>, BackendError> {
 mod tests {
     use super::*;
 
-    const KEY: [u8; 32] = [7u8; 32];
+    fn random_test_master_key() -> MasterKey {
+        let key: [u8; 32] = random_bytes_vec(32).unwrap().try_into().unwrap();
+        MasterKey::from_bytes(key)
+    }
 
     #[test]
     fn master_key_accepts_raw_and_base64() {
-        let key = parse_master_key_bytes(&[9u8; 32]).unwrap();
-        assert_eq!(key.key_bytes(), &[9u8; 32]);
+        let raw: [u8; 32] = random_bytes_vec(32).unwrap().try_into().unwrap();
+        let key = parse_master_key_bytes(&raw).unwrap();
+        assert_eq!(key.key_bytes(), &raw);
 
-        let encoded = STANDARD.encode([5u8; 32]);
+        let encoded = STANDARD.encode(raw);
         let key = parse_master_key_bytes(format!("{encoded}\n").as_bytes()).unwrap();
-        assert_eq!(key.key_bytes(), &[5u8; 32]);
+        assert_eq!(key.key_bytes(), &raw);
 
-        let url = URL_SAFE_NO_PAD.encode([3u8; 32]);
+        let url = URL_SAFE_NO_PAD.encode(raw);
         let key = parse_master_key_bytes(url.as_bytes()).unwrap();
-        assert_eq!(key.key_bytes(), &[3u8; 32]);
+        assert_eq!(key.key_bytes(), &raw);
 
         assert!(parse_master_key_bytes(b"short").is_err());
         assert!(parse_master_key_bytes(&[0u8; 31]).is_err());
@@ -328,7 +332,7 @@ mod tests {
 
     #[test]
     fn encrypt_decrypt_round_trip_and_tamper_fails() {
-        let master = MasterKey::from_bytes(KEY);
+        let master = random_test_master_key();
         let aad = b"user:test:totp";
         let plaintext = b"super secret totp bytes";
         let encrypted = encrypt_secret(&master, "k1", aad, plaintext).unwrap();
@@ -378,21 +382,24 @@ mod tests {
 
     #[test]
     fn argon2_hash_and_verify() {
-        let phc = hash_password("correct horse battery staple", 1024, 1, 1).unwrap();
+        let password = random_token(24).unwrap();
+        let wrong = random_token(24).unwrap();
+        let invalid_hash = random_token(8).unwrap();
+        let phc = hash_password(&password, 1024, 1, 1).unwrap();
         assert!(phc.starts_with("$argon2id$"));
-        let ok = verify_password("correct horse battery staple", &phc, 1024, 1, 1).unwrap();
+        let ok = verify_password(&password, &phc, 1024, 1, 1).unwrap();
         assert!(ok.valid);
         assert!(!ok.needs_rehash);
 
-        let bad = verify_password("wrong password", &phc, 1024, 1, 1).unwrap();
+        let bad = verify_password(&wrong, &phc, 1024, 1, 1).unwrap();
         assert!(!bad.valid);
         assert!(!bad.needs_rehash);
 
-        let changed = verify_password("correct horse battery staple", &phc, 2048, 1, 1).unwrap();
+        let changed = verify_password(&password, &phc, 2048, 1, 1).unwrap();
         assert!(changed.valid);
         assert!(changed.needs_rehash);
 
-        assert!(verify_password("x", "not-a-hash", 1024, 1, 1).is_err());
+        assert!(verify_password(&random_token(4).unwrap(), &invalid_hash, 1024, 1, 1).is_err());
     }
 
     #[test]

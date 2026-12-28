@@ -79,9 +79,8 @@ first admin account, and serves the dashboard at:
 http://127.0.0.1:8081
 ```
 
-The admin password is printed once; the TOTP secret and recovery codes are
-saved to `~/.lieshees/admin-bootstrap.txt` with mode `600`. Keep that file
-private.
+The admin password, TOTP secret and recovery codes are saved once to
+`~/.lieshees/admin-bootstrap.txt` with mode `600`. Keep that file private.
 
 The previous Bash launcher (`lieshees.sh`) has been replaced by
 `bin/lieshees.mjs` and package scripts/bin metadata. Node.js >= 18 is already
