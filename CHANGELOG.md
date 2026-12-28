@@ -18,6 +18,11 @@ All notable changes to Lieshees are documented here.
   per-domain/route counters with TTL and score decay, route labels derived from
   approved policy scopes, and event fields `action`, `risk`, `risk_state` and
   `rule_ids` stored through backend schema v5 and shown in the events view.
+- Added opt-in bounded inspection capture and storage (#80): Guard resolves
+  trusted source context, derives pseudonymous HMAC source keys without raw-IP
+  persistence, emits versioned payload v2 `InspectionObservation`, and backend
+  schema v6 stores validated rows in `inspection_observations` idempotently
+  while old/mixed telemetry batches remain compatible.
 
 ## [0.2.0] - 2026-12-26
 

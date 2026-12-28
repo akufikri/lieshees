@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use http::HeaderValue;
+use lieshees_core::inspection::{InspectionConfig, InspectionSourceMode};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -43,6 +44,10 @@ pub struct GuardConfig {
     pub telemetry_spool_path: Option<PathBuf>,
     #[serde(default)]
     pub security_headers: SecurityHeadersConfig,
+    #[serde(default)]
+    pub inspection: InspectionConfig,
+    #[serde(default)]
+    pub inspection_pseudonym_key_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -250,6 +255,29 @@ impl GuardConfig {
                 ));
             }
         }
+        self.inspection
+            .validate()
+            .map_err(|e| ConfigError::Invalid(format!("inspection: {e}")))?;
+        if self.inspection.enabled
+            && self.inspection.source_mode == InspectionSourceMode::Pseudonymous
+            && self
+                .inspection_pseudonym_key_path
+                .as_ref()
+                .is_none_or(|path| path.as_os_str().is_empty())
+        {
+            return Err(ConfigError::Invalid(
+                "inspection_pseudonym_key_path is required when inspection is enabled".into(),
+            ));
+        }
+        if self
+            .inspection_pseudonym_key_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(ConfigError::Invalid(
+                "inspection_pseudonym_key_path must not be empty when configured".into(),
+            ));
+        }
         Ok(())
     }
 }
@@ -279,6 +307,8 @@ mod tests {
             telemetry_token_path: None,
             telemetry_spool_path: None,
             security_headers: SecurityHeadersConfig::default(),
+            inspection: InspectionConfig::default(),
+            inspection_pseudonym_key_path: None,
         }
     }
 
@@ -368,6 +398,17 @@ mod tests {
         c.challenge_frame_ancestors = vec!["https://example.test".into()];
         c.validate().unwrap();
         c.challenge_frame_ancestors = vec!["javascript:alert(1)".into()];
+        assert!(c.validate().is_err());
+
+        let mut c = valid_config();
+        c.inspection.enabled = true;
+        c.inspection.source_mode = InspectionSourceMode::Pseudonymous;
+        c.inspection.pseudonym_key_id = Some("insp-v1".into());
+        c.inspection.retention.days = Some(30);
+        assert!(c.validate().is_err());
+        c.inspection_pseudonym_key_path = Some(PathBuf::from("/tmp/inspection.key"));
+        c.validate().unwrap();
+        c.inspection_pseudonym_key_path = Some(PathBuf::new());
         assert!(c.validate().is_err());
     }
 }

@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const V1_SCHEMA: &str = r#"
 CREATE TABLE users (
@@ -183,6 +183,36 @@ const V5_MIGRATION: &str = r#"
 ALTER TABLE events ADD COLUMN risk_state TEXT;
 "#;
 
+const V6_MIGRATION: &str = r#"
+CREATE TABLE inspection_observations (
+    event_id TEXT PRIMARY KEY NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    schema_version INTEGER NOT NULL,
+    source_mode TEXT NOT NULL,
+    source_status TEXT NOT NULL,
+    pseudonym_key_id TEXT,
+    source_key TEXT,
+    client_class TEXT,
+    route_label TEXT NOT NULL,
+    risk_state TEXT,
+    risk_score INTEGER,
+    risk_reason_ids TEXT,
+    geo_status TEXT,
+    country_code TEXT,
+    region TEXT,
+    city TEXT,
+    asn INTEGER,
+    asn_org TEXT,
+    enrichment_source TEXT,
+    db_build TEXT,
+    looked_up_at TEXT,
+    retain_until TEXT,
+    received_at TEXT NOT NULL
+);
+CREATE INDEX idx_inspection_source_key ON inspection_observations(source_key);
+CREATE INDEX idx_inspection_route_label ON inspection_observations(route_label);
+CREATE INDEX idx_inspection_received_at ON inspection_observations(received_at);
+"#;
+
 const V4_MIGRATION: &str = r#"
 ALTER TABLE challenge_sessions ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;
 
@@ -294,6 +324,13 @@ fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(V5_MIGRATION)?;
         tx.pragma_update(None, "user_version", 5)?;
+        tx.commit()?;
+    }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 5 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V6_MIGRATION)?;
+        tx.pragma_update(None, "user_version", 6)?;
         tx.commit()?;
     }
     Ok(())
@@ -429,6 +466,12 @@ mod tests {
                 .query_map([], |row| row.get::<_, String>(1))?
                 .collect::<Result<Vec<_>, _>>()?;
             assert!(event_columns.iter().any(|name| name == "risk_state"));
+            let inspection_table: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'inspection_observations'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(inspection_table, 1);
             conn.execute(
                 "INSERT INTO challenge_sessions
                  (id_hash, binding_hash, state, expires_at)

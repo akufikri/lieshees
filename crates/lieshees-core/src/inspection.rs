@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,16 @@ pub enum InspectionSourceMode {
     None,
     Pseudonymous,
     Identified,
+}
+
+impl InspectionSourceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Pseudonymous => "pseudonymous",
+            Self::Identified => "identified",
+        }
+    }
 }
 
 /// Installation-wide retention hooks for inspection records.
@@ -209,6 +219,39 @@ fn parse_forwarded_chain(header: &str) -> Option<Vec<IpAddr>> {
         hops.push(token.parse::<IpAddr>().ok()?);
     }
     Some(hops)
+}
+
+/// True for private, loopback, link-local, documentation, multicast, CGNAT and reserved ranges.
+pub fn is_private_or_reserved(ip: IpAddr) -> bool {
+    match canonicalize_ip(ip) {
+        IpAddr::V4(v4) => is_private_or_reserved_v4(v4),
+        IpAddr::V6(v6) => is_private_or_reserved_v6(v6),
+    }
+}
+
+fn is_private_or_reserved_v4(v4: Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || v4.is_broadcast()
+        || v4.is_documentation()
+        || v4.is_multicast()
+        || v4.is_unspecified()
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
+        || (octets[0] == 198 && matches!(octets[1], 18 | 19))
+}
+
+fn is_private_or_reserved_v6(v6: Ipv6Addr) -> bool {
+    let segments = v6.segments();
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        || (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        || v6.to_ipv4_mapped().is_some_and(is_private_or_reserved_v4)
 }
 
 fn canonicalize_ip(ip: IpAddr) -> IpAddr {
@@ -391,6 +434,18 @@ pub enum ClientClass {
     Unknown,
 }
 
+impl ClientClass {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Automation => "automation",
+            Self::Script => "script",
+            Self::Other => "other",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceStatus {
@@ -398,6 +453,17 @@ pub enum SourceStatus {
     PrivateOrReserved,
     Missing,
     Unknown,
+}
+
+impl SourceStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Resolved => "resolved",
+            Self::PrivateOrReserved => "private_or_reserved",
+            Self::Missing => "missing",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +476,20 @@ pub enum EnrichmentStatus {
     LookupFailed,
     NotAttempted,
     Unknown,
+}
+
+impl EnrichmentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::PrivateOrReserved => "private_or_reserved",
+            Self::MissingDb => "missing_db",
+            Self::StaleDb => "stale_db",
+            Self::LookupFailed => "lookup_failed",
+            Self::NotAttempted => "not_attempted",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +569,16 @@ pub enum RiskState {
     Unknown,
 }
 
+impl RiskState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Evaluated => "evaluated",
+            Self::NotEvaluated => "not_evaluated",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RiskContext {
@@ -523,9 +613,10 @@ impl RiskContext {
                 if score > MAX_RISK_SCORE {
                     return Err(format!("risk.score must be between 0 and {MAX_RISK_SCORE}"));
                 }
-                if self.reason_ids.is_empty() {
+                if score > 0 && self.reason_ids.is_empty() {
                     return Err(
-                        "risk.reason_ids must contain at least one reason when evaluated".into(),
+                        "risk.reason_ids must contain at least one reason when score is above 0"
+                            .into(),
                     );
                 }
             }

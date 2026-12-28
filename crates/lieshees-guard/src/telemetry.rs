@@ -9,6 +9,7 @@ use http::{HeaderValue, Request, Uri};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_rustls::HttpsConnector;
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
+use lieshees_core::inspection::InspectionObservation;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
@@ -32,6 +33,10 @@ pub(crate) struct Event {
     pub risk: Option<f64>,
     pub risk_state: &'static str,
     pub rule_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payload_version: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<InspectionObservation>,
 }
 
 #[derive(Default)]
@@ -156,6 +161,8 @@ mod tests {
             risk: Some(0.0),
             risk_state: "evaluated",
             rule_ids: Vec::new(),
+            payload_version: None,
+            inspection: None,
         }
     }
 
@@ -211,6 +218,8 @@ mod tests {
             assert!(!object.contains_key(key));
         }
         assert!(value["duration_ms"].is_null());
+        assert!(!object.contains_key("payload_version"));
+        assert!(!object.contains_key("inspection"));
     }
 
     async fn isolation_case(ambiguous_first: bool, fail_valid: bool, capacity: bool) {

@@ -361,3 +361,221 @@ async fn disabled_receiver_and_non_loopback_configuration() {
     config.telemetry_token_path = Some(dir.path().join("token"));
     assert!(config.validate().is_err());
 }
+
+#[tokio::test]
+async fn inspection_observations_store_idempotently_and_reject_markers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = base_config(dir.path());
+    config.inspection.enabled = true;
+    config.inspection.source_mode = lieshees_core::inspection::InspectionSourceMode::Pseudonymous;
+    config.inspection.pseudonym_key_id = Some("insp-v1".into());
+    config.inspection.retention.days = Some(30);
+    config.validate().unwrap();
+    let token_path = dir.path().join("telemetry.token");
+    std::fs::write(&token_path, format!("{TOKEN}\n")).unwrap();
+    config.telemetry_token_path = Some(token_path);
+    common::setup_admin(&config).await;
+    let admin_token = create_api_token(&config).await;
+    let (backend, base, _) =
+        start_with_mock(config.clone(), Arc::new(MockResolver::default())).await;
+    let conn = raw_conn(&config);
+    conn.execute(
+        "INSERT INTO domains (id, hostname, status, verification_state, created_at, updated_at) VALUES ('d', 'example.com', 'active', 'verified', 'x', 'x')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let client = common::client();
+    let url = format!("{base}/internal/telemetry/events");
+    let old = event("a1a2a3a4-1111-4111-8111-111111111111");
+    let inspection_id = "a1a2a3a4-2222-4222-8222-222222222222";
+    let inspection = json!({
+        "id": inspection_id,
+        "occurred_at": "2026-01-01T00:00:00Z",
+        "hostname": "example.com",
+        "method": "GET",
+        "route_label": "protected.wildcard",
+        "status_class": 2,
+        "duration_ms": 5,
+        "outcome": "upstream",
+        "snapshot_version": 1,
+        "action": "allow",
+        "risk": 0.0,
+        "risk_state": "evaluated",
+        "rule_ids": [],
+        "payload_version": 2,
+        "inspection": {
+            "schema_version": 1,
+            "event_id": inspection_id,
+            "source_mode": "pseudonymous",
+            "source_status": "resolved",
+            "pseudonym_key_id": "insp-v1",
+            "source_key": "a".repeat(64),
+            "client_class": "unknown",
+            "route_label": "protected.wildcard",
+            "risk": {"state": "evaluated", "score": 0, "reason_ids": []},
+            "geo": {
+                "status": "ok",
+                "country_code": "ID",
+                "region": "JK",
+                "city": "Jakarta",
+                "asn": 64500,
+                "asn_org": "Example Network",
+                "enrichment_source": "ip2location-lite",
+                "db_build": "city=2026-12-15T00:00:00Z;asn=2026-12-15T00:00:00Z",
+                "looked_up_at": "2026-12-28T00:00:00Z"
+            },
+            "retain_until": "2099-01-01T00:00:00Z"
+        }
+    });
+    let post = |v: Value| {
+        client
+            .post(&url)
+            .header("x-lieshees-telemetry-token", TOKEN)
+            .json(&v)
+    };
+    let response = post(json!({"events": [old, inspection.clone()]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"accepted": 2})
+    );
+    let conn = raw_conn(&config);
+    let row: (
+        String,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT source_mode, source_status, pseudonym_key_id, route_label, risk_score,
+                    risk_reason_ids, asn, geo_status, country_code, city, length(source_key),
+                    client_class
+             FROM inspection_observations WHERE event_id = ?1",
+            [inspection_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                    row.get(11)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (
+            "pseudonymous".into(),
+            "resolved".into(),
+            "insp-v1".into(),
+            "protected.wildcard".into(),
+            0,
+            "[]".into(),
+            64500,
+            "ok".into(),
+            "ID".into(),
+            "Jakarta".into(),
+            64,
+            "unknown".into()
+        )
+    );
+    let retain_set: i64 = conn
+        .query_row(
+            "SELECT retain_until IS NOT NULL FROM inspection_observations WHERE event_id = ?1",
+            [inspection_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retain_set, 1);
+    let row_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inspection_observations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(row_count, 1);
+    drop(conn);
+    assert_eq!(
+        post(json!({"events": [inspection.clone()]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let conn = raw_conn(&config);
+    let row_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM inspection_observations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(row_count, 1);
+    drop(conn);
+
+    let mut malformed = inspection.clone();
+    malformed["inspection"]["raw_path"] = json!("PRIVATE_MARKER");
+    let response = post(json!({"events": [malformed]})).send().await.unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(!response.text().await.unwrap().contains("PRIVATE_MARKER"));
+    let mut mismatched = inspection.clone();
+    mismatched["inspection"]["event_id"] = json!("a1a2a3a4-3333-4333-8333-333333333333");
+    assert_eq!(
+        post(json!({"events": [mismatched]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let mut raw_ip = inspection.clone();
+    raw_ip["inspection"]["source_key"] = json!("1.1.1.1");
+    let response = post(json!({"events": [raw_ip]})).send().await.unwrap();
+    assert_eq!(response.status(), 422);
+    assert!(!response.text().await.unwrap().contains("1.1.1.1"));
+    let mut unversioned = inspection;
+    unversioned
+        .as_object_mut()
+        .unwrap()
+        .remove("payload_version");
+    assert_eq!(
+        post(json!({"events": [unversioned]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let events: Value = client
+        .get(format!("{base}/api/v1/events"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let text = events.to_string();
+    for marker in ["PRIVATE_MARKER", "1.1.1.1", "aaaaaaaa"] {
+        assert!(!text.contains(marker), "marker leaked to API: {marker}");
+    }
+    backend.shutdown().await.unwrap();
+}
