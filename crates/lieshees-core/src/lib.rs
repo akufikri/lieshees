@@ -1,4 +1,5 @@
 pub mod challenge;
+pub mod geoip;
 pub mod inspection;
 pub mod scoring;
 

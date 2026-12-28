@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
+use crate::geoip::GeoIpConfig;
+
 pub const INSPECTION_SCHEMA_VERSION: u16 = 1;
 pub const MAX_TRUSTED_PROXIES: usize = 64;
 pub const MAX_FORWARDED_HOPS: usize = 32;
@@ -71,6 +73,8 @@ pub struct InspectionConfig {
     pub pseudonym_key_id: Option<String>,
     #[serde(default)]
     pub retention: InspectionRetention,
+    #[serde(default)]
+    pub geoip: GeoIpConfig,
 }
 
 impl Default for InspectionConfig {
@@ -81,6 +85,7 @@ impl Default for InspectionConfig {
             trusted_proxies: Vec::new(),
             pseudonym_key_id: None,
             retention: InspectionRetention::default(),
+            geoip: GeoIpConfig::default(),
         }
     }
 }
@@ -140,6 +145,7 @@ impl InspectionConfig {
                 ));
             }
         }
+        self.geoip.validate()?;
         Ok(())
     }
 }

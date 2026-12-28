@@ -405,9 +405,14 @@ mod tests {
         c.inspection.source_mode = InspectionSourceMode::Pseudonymous;
         c.inspection.pseudonym_key_id = Some("insp-v1".into());
         c.inspection.retention.days = Some(30);
+        c.inspection.geoip.city_db_path = Some(PathBuf::from("/tmp/city.mmdb"));
+        c.inspection.geoip.asn_db_path = Some(PathBuf::from("/tmp/asn.mmdb"));
         assert!(c.validate().is_err());
         c.inspection_pseudonym_key_path = Some(PathBuf::from("/tmp/inspection.key"));
         c.validate().unwrap();
+        c.inspection.geoip.max_age_days = 0;
+        assert!(c.validate().is_err());
+        c.inspection.geoip.max_age_days = 45;
         c.inspection_pseudonym_key_path = Some(PathBuf::new());
         assert!(c.validate().is_err());
     }
