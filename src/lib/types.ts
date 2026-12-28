@@ -81,6 +81,7 @@ export interface EventItem {
   duration_ms: number | null;
   outcome: string | null;
   snapshot_version: number | null;
+  risk_state: string | null;
 }
 
 export interface IncidentItem {

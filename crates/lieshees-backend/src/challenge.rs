@@ -339,7 +339,7 @@ pub(crate) async fn issue_session(
                 .map_err(|_| BackendError::Internal("stored policy document is invalid".into()))?;
             let document = parse_policy_document(&document_value)
                 .map_err(|_| BackendError::Internal("stored policy document is invalid".into()))?;
-            let PolicyDocument::Challenge { challenge } = document else {
+            let PolicyDocument::Challenge { challenge, .. } = document else {
                 return Err(BackendError::NotFound(
                     "challenge is not configured for this host".into(),
                 ));

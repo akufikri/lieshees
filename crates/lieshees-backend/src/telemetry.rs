@@ -57,6 +57,14 @@ struct Event {
     duration_ms: Option<i64>,
     outcome: String,
     snapshot_version: i64,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    risk: Option<f64>,
+    #[serde(default)]
+    risk_state: Option<String>,
+    #[serde(default)]
+    rule_ids: Option<Vec<String>>,
 }
 
 impl Event {
@@ -80,7 +88,7 @@ impl Event {
                 self.method.as_str(),
                 "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "OTHER"
             )
-            || self.route_label != "other"
+            || !lieshees_core::scoring::is_valid_route_label(&self.route_label)
             || self.status_class.is_some_and(|v| !(1..=5).contains(&v))
             || self.duration_ms.is_some_and(|v| v < 0)
             || !matches!(
@@ -98,6 +106,42 @@ impl Event {
             || self.snapshot_version < 0
         {
             return false;
+        }
+        if let Some(action) = self.action.as_deref() {
+            if !matches!(
+                action,
+                "observe" | "allow" | "challenge" | "throttle" | "temporary_block" | "decoy"
+            ) {
+                return false;
+            }
+        }
+        if self
+            .risk
+            .is_some_and(|risk| !risk.is_finite() || !(0.0..=1.0).contains(&risk))
+        {
+            return false;
+        }
+        let risk_state_valid = match self.risk_state.as_deref() {
+            None => self.risk.is_none() && self.rule_ids.as_ref().is_none_or(Vec::is_empty),
+            Some("evaluated") => self.risk.is_some(),
+            Some("not_evaluated" | "unknown") => {
+                self.risk.is_none() && self.rule_ids.as_ref().is_none_or(Vec::is_empty)
+            }
+            Some(_) => false,
+        };
+        if !risk_state_valid {
+            return false;
+        }
+        if let Some(rule_ids) = &self.rule_ids {
+            if rule_ids.len() > lieshees_core::scoring::MAX_REASON_IDS {
+                return false;
+            }
+            let mut seen = HashSet::new();
+            if !rule_ids.iter().all(|id| {
+                lieshees_core::scoring::is_valid_reason_id(id) && seen.insert(id.as_str())
+            }) {
+                return false;
+            }
         }
         true
     }
@@ -164,10 +208,16 @@ pub(crate) async fn ingest(State(state): State<Arc<AppState>>, request: Request)
                 [&event.hostname], |row| row.get(0),
             ).optional()?;
             let domain = domain.ok_or_else(|| BackendError::Validation("invalid telemetry batch".into()))?;
+            let rule_ids = event
+                .rule_ids
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .map_err(|e| BackendError::Internal(format!("rule id serialization failed: {e}")))?;
             tx.execute(
-                "INSERT INTO events (id, domain_id, occurred_at, hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT(id) DO NOTHING",
-                params![event.id, domain, event.occurred_at, event.hostname, event.method, event.route_label, event.status_class, event.duration_ms, event.outcome, event.snapshot_version],
+                "INSERT INTO events (id, domain_id, occurred_at, rule_ids, action, risk, risk_state, hostname, method, route_label, status_class, duration_ms, outcome, snapshot_version)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) ON CONFLICT(id) DO NOTHING",
+                params![event.id, domain, event.occurred_at, rule_ids, event.action, event.risk, event.risk_state, event.hostname, event.method, event.route_label, event.status_class, event.duration_ms, event.outcome, event.snapshot_version],
             )?;
         }
         tx.commit()?;

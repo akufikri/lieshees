@@ -58,6 +58,8 @@ pub struct SnapshotDomain {
     pub upstream: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<lieshees_core::challenge::ChallengeRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoring: Option<lieshees_core::scoring::ScoringRule>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -143,23 +145,23 @@ fn write_inner(
     })?;
     for row in rows {
         let (hostname, upstream, policy_document) = row?;
-        let challenge = match policy_document {
+        let (challenge, scoring) = match policy_document {
             Some(text) => {
                 let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
                     BackendError::Internal(format!("stored policy document is invalid: {e}"))
                 })?;
-                parse_policy_document(&value)
-                    .map_err(|e| {
-                        BackendError::Internal(format!("stored policy document is invalid: {e}"))
-                    })?
-                    .challenge_rule()
+                let policy = parse_policy_document(&value).map_err(|e| {
+                    BackendError::Internal(format!("stored policy document is invalid: {e}"))
+                })?;
+                (policy.challenge_rule(), policy.scoring_rule().cloned())
             }
-            None => None,
+            None => (None, None),
         };
         domains.push(SnapshotDomain {
             hostname,
             upstream,
             challenge,
+            scoring,
         });
     }
     if domains.is_empty() {

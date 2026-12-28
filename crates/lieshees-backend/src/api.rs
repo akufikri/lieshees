@@ -2000,7 +2000,7 @@ async fn list_events_inner(
             let mut stmt = conn.prepare(
                 "SELECT id, domain_id, occurred_at, rule_ids, action, risk, metadata,
                         incident_id, rowid, hostname, method, route_label, status_class,
-                        duration_ms, outcome, snapshot_version
+                        duration_ms, outcome, snapshot_version, risk_state
                  FROM events
                  WHERE (?1 IS NULL OR rowid < ?1)
                  ORDER BY rowid DESC
@@ -2026,6 +2026,7 @@ async fn list_events_inner(
                     "duration_ms": row.get::<_, Option<i64>>(13)?,
                     "outcome": row.get::<_, Option<String>>(14)?,
                     "snapshot_version": row.get::<_, Option<i64>>(15)?,
+                    "risk_state": row.get::<_, Option<String>>(16)?,
                 });
                 Ok((rowid, item))
             })?;

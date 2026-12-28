@@ -133,12 +133,28 @@ another 16 MiB plus page overhead. After restart, committed events are retried
 with their original IDs until acknowledged. A standalone Guard without
 `telemetry_spool_path` keeps the memory-only behavior.
 
-Events include verified host, method, UTC time, status class, duration, outcome
-and snapshot version. Route labels currently use `other`; request paths, queries,
-headers, cookies, bodies, IP addresses and identities are not recorded.
-Unknown hosts are counted in aggregate. Challenge API and internal paths are
-excluded. Some requests rejected before host and authority validation are
-excluded too.
+Events include verified host, method, UTC time, status class, duration, outcome,
+snapshot version, action, risk score, risk state, route label and bounded reason
+IDs. Route labels are derived from approved policy route scopes (for example
+`/protected/*` becomes `protected.wildcard`) and fall back to `other`; request
+paths, queries, headers, cookies, bodies, IP addresses and identities are not
+recorded. Unknown hosts are counted in aggregate. Challenge API and internal
+paths are excluded. Some requests rejected before host and authority validation
+are excluded too.
+
+### Scoring and decision context
+
+Guard scores each routed request with bounded normalized signals and records the
+result on the event: `method-non-read` (+0.4), `missing-accept` (+0.3),
+`missing-user-agent` (+0.3), and `repeat-risk` (+0.2 when the same domain and
+route label had recent decayed risk above the configured repeat threshold). A
+normal browser-like GET scores `0`. Per-domain/route counters use a bounded
+in-memory map with configurable TTL, half-life decay and repeat threshold:
+policy documents accept an optional `scoring` object (`ttl_secs`,
+`decay_half_life_secs`, `repeat_threshold`). Managed challenge triggers compare
+the evaluated score against the existing `risk_threshold`; policies remain
+observe-only unless challenge mode is configured. A score is an inspectable
+signal, not proof of malicious intent.
 
 Guard's status `/metrics` exposes `lieshees_telemetry_matched_total`,
 `lieshees_telemetry_queued`, `lieshees_telemetry_accepted_total`,

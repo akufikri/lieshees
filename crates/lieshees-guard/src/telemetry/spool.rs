@@ -27,6 +27,14 @@ fn io_error(error: std::io::Error) -> String {
     }
 }
 
+fn default_safe_action() -> String {
+    "observe".to_owned()
+}
+
+fn default_safe_risk_state() -> String {
+    "not_evaluated".to_owned()
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SafeEvent {
@@ -39,9 +47,26 @@ struct SafeEvent {
     duration_ms: Option<u64>,
     outcome: String,
     snapshot_version: u64,
+    #[serde(default = "default_safe_action")]
+    action: String,
+    #[serde(default)]
+    risk: Option<f64>,
+    #[serde(default = "default_safe_risk_state")]
+    risk_state: String,
+    #[serde(default)]
+    rule_ids: Vec<String>,
 }
 impl SafeEvent {
     fn valid(&self, id: &str) -> bool {
+        let risk_valid = match self.risk {
+            Some(risk) => risk.is_finite() && (0.0..=1.0).contains(&risk),
+            None => true,
+        };
+        let risk_state_valid = match self.risk_state.as_str() {
+            "evaluated" => self.risk.is_some(),
+            "not_evaluated" | "unknown" => self.risk.is_none() && self.rule_ids.is_empty(),
+            _ => false,
+        };
         self.id == id
             && uuid::Uuid::parse_str(id).is_ok()
             && self.occurred_at.len() <= 64
@@ -59,7 +84,7 @@ impl SafeEvent {
                 self.method.as_str(),
                 "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "OTHER"
             )
-            && self.route_label == "other"
+            && lieshees_core::scoring::is_valid_route_label(&self.route_label)
             && self.status_class.is_none_or(|n| (1..=5).contains(&n))
             && self.duration_ms.is_none_or(|n| n <= i64::MAX as u64)
             && self.snapshot_version <= i64::MAX as u64
@@ -67,6 +92,17 @@ impl SafeEvent {
                 self.outcome.as_str(),
                 "upstream" | "challenge" | "rejected" | "upstream_error"
             )
+            && matches!(
+                self.action.as_str(),
+                "observe" | "allow" | "challenge" | "throttle" | "temporary_block" | "decoy"
+            )
+            && risk_valid
+            && risk_state_valid
+            && self.rule_ids.len() <= lieshees_core::scoring::MAX_REASON_IDS
+            && self
+                .rule_ids
+                .iter()
+                .all(|id| lieshees_core::scoring::is_valid_reason_id(id))
     }
 }
 
@@ -289,11 +325,15 @@ mod tests {
             occurred_at: "2026-12-26T00:00:00Z".into(),
             hostname: "example.com".into(),
             method: "GET",
-            route_label: "other",
+            route_label: "other".into(),
             status_class: Some(2),
             duration_ms: None,
             outcome: "upstream",
             snapshot_version: 1,
+            action: "observe",
+            risk: Some(0.0),
+            risk_state: "evaluated",
+            rule_ids: Vec::new(),
         }
     }
 

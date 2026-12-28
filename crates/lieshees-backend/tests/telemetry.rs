@@ -156,6 +156,79 @@ async fn receiver_auth_atomic_validation_and_idempotence() {
     assert_eq!(items[1]["snapshot_version"], 0);
     assert!(items[1]["action"].is_null());
     assert!(!value.to_string().contains("PRIVATE_MARKER"));
+    let decision = json!({
+        "id": "a1a2a3a4-5555-4555-8555-555555555555",
+        "occurred_at": "2026-01-01T00:00:00Z",
+        "hostname": "example.com",
+        "method": "POST",
+        "route_label": "protected.wildcard",
+        "status_class": 4,
+        "duration_ms": 5,
+        "outcome": "challenge",
+        "snapshot_version": 3,
+        "action": "challenge",
+        "risk": 0.7,
+        "risk_state": "evaluated",
+        "rule_ids": ["method-non-read", "missing-accept"]
+    });
+    let response = post(json!({"events": [decision]})).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let events: Value = client
+        .get(format!("{base}/api/v1/events"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let stored = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "a1a2a3a4-5555-4555-8555-555555555555")
+        .unwrap();
+    assert_eq!(stored["action"], "challenge");
+    assert_eq!(stored["risk"], 0.7);
+    assert_eq!(stored["risk_state"], "evaluated");
+    assert_eq!(stored["route_label"], "protected.wildcard");
+    assert_eq!(
+        stored["rule_ids"],
+        json!(["method-non-read", "missing-accept"])
+    );
+    let mut bad_action = decision.clone();
+    bad_action["id"] = json!("a1a2a3a4-6666-4666-8666-666666666666");
+    bad_action["action"] = json!("launch_missiles");
+    assert_eq!(
+        post(json!({"events": [bad_action]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let mut bad_reason = decision.clone();
+    bad_reason["id"] = json!("a1a2a3a4-7777-4777-8777-777777777777");
+    bad_reason["rule_ids"] = json!(["Bad Reason"]);
+    assert_eq!(
+        post(json!({"events": [bad_reason]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    let mut bad_risk_state = decision;
+    bad_risk_state["id"] = json!("a1a2a3a4-8888-4888-8888-888888888888");
+    bad_risk_state["risk_state"] = json!("unknown");
+    assert_eq!(
+        post(json!({"events": [bad_risk_state]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
     let decoy = json!({
         "id": "a1a2a3a4-4444-4444-8444-444444444444",
         "occurred_at": "2026-01-01T00:00:00Z",

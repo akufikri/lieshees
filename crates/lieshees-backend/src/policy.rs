@@ -1,6 +1,7 @@
 use lieshees_core::challenge::{
     validate_scope_pattern, ChallengeRule, ChallengeTrigger, Difficulty, MAX_SCOPE_PATTERNS,
 };
+use lieshees_core::scoring::ScoringRule;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -11,8 +12,15 @@ pub const DEFAULT_CHALLENGE_DIFFICULTY: Difficulty = Difficulty::Standard;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum PolicyDocument {
-    Observe,
-    Challenge { challenge: ChallengePolicy },
+    Observe {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scoring: Option<ScoringRule>,
+    },
+    Challenge {
+        challenge: ChallengePolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scoring: Option<ScoringRule>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,13 +53,19 @@ impl ChallengePolicy {
 impl PolicyDocument {
     pub fn challenge_policy(&self) -> Option<&ChallengePolicy> {
         match self {
-            Self::Observe => None,
-            Self::Challenge { challenge } => Some(challenge),
+            Self::Observe { .. } => None,
+            Self::Challenge { challenge, .. } => Some(challenge),
         }
     }
 
     pub fn challenge_rule(&self) -> Option<ChallengeRule> {
         self.challenge_policy().map(ChallengePolicy::rule)
+    }
+
+    pub fn scoring_rule(&self) -> Option<&ScoringRule> {
+        match self {
+            Self::Observe { scoring } | Self::Challenge { scoring, .. } => scoring.as_ref(),
+        }
     }
 }
 
@@ -79,19 +93,17 @@ pub fn parse_policy_document(document: &Value) -> Result<PolicyDocument, Backend
     };
     match mode {
         "observe" => {
-            if object.len() != 1 {
-                let extra = object
-                    .keys()
-                    .find(|key| key.as_str() != "mode")
-                    .cloned()
-                    .unwrap_or_default();
-                return Err(validation(format!("unsupported policy field '{extra}'")));
+            for key in object.keys() {
+                if key != "mode" && key != "scoring" {
+                    return Err(validation(format!("unsupported policy field '{key}'")));
+                }
             }
-            Ok(PolicyDocument::Observe)
+            let scoring = parse_scoring_policy(object.get("scoring"))?;
+            Ok(PolicyDocument::Observe { scoring })
         }
         "challenge" => {
             for key in object.keys() {
-                if key != "mode" && key != "challenge" {
+                if key != "mode" && key != "challenge" && key != "scoring" {
                     return Err(validation(format!("unsupported policy field '{key}'")));
                 }
             }
@@ -99,10 +111,21 @@ pub fn parse_policy_document(document: &Value) -> Result<PolicyDocument, Backend
                 .get("challenge")
                 .ok_or_else(|| validation("challenge policy requires 'challenge'"))?;
             let challenge = parse_challenge_policy(challenge_value)?;
-            Ok(PolicyDocument::Challenge { challenge })
+            let scoring = parse_scoring_policy(object.get("scoring"))?;
+            Ok(PolicyDocument::Challenge { challenge, scoring })
         }
         other => Err(validation(format!("unsupported policy mode '{other}'"))),
     }
+}
+
+fn parse_scoring_policy(value: Option<&Value>) -> Result<Option<ScoringRule>, BackendError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let scoring: ScoringRule = serde_json::from_value(value.clone())
+        .map_err(|e| validation(format!("invalid scoring policy: {e}")))?;
+    scoring.validate().map_err(validation)?;
+    Ok(Some(scoring))
 }
 
 fn parse_challenge_policy(value: &Value) -> Result<ChallengePolicy, BackendError> {
@@ -209,6 +232,20 @@ mod tests {
         );
         assert!(validate_policy_document(&json!({"mode": "observe", "extra": 1})).is_err());
         assert!(validate_policy_document(&json!({"mode": "other"})).is_err());
+
+        let scored = json!({"mode": "observe", "scoring": {"ttl_secs": 120}});
+        let parsed = parse_policy_document(&scored).unwrap();
+        let rule = parsed.scoring_rule().unwrap();
+        assert_eq!(rule.ttl_secs, 120);
+        assert_eq!(rule.decay_half_life_secs, 30);
+        assert!(
+            validate_policy_document(&json!({"mode": "observe", "scoring": {"ttl_secs": 0}}))
+                .is_err()
+        );
+        assert!(
+            validate_policy_document(&json!({"mode": "observe", "scoring": {"extra": true}}))
+                .is_err()
+        );
     }
 
     #[test]

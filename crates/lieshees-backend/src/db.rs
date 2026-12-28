@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::BackendError;
 use crate::timeutil::now_rfc3339;
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const V1_SCHEMA: &str = r#"
 CREATE TABLE users (
@@ -179,6 +179,10 @@ ALTER TABLE events ADD COLUMN outcome TEXT;
 ALTER TABLE events ADD COLUMN snapshot_version INTEGER;
 "#;
 
+const V5_MIGRATION: &str = r#"
+ALTER TABLE events ADD COLUMN risk_state TEXT;
+"#;
+
 const V4_MIGRATION: &str = r#"
 ALTER TABLE challenge_sessions ADD COLUMN fallback_used INTEGER NOT NULL DEFAULT 0;
 
@@ -283,6 +287,13 @@ fn migrate(conn: &mut Connection) -> Result<(), BackendError> {
             "INSERT OR IGNORE INTO system_state(key, value) VALUES ('challenge_metrics_since', ?1)",
             [now_rfc3339()],
         )?;
+        tx.commit()?;
+    }
+    let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if current == 4 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(V5_MIGRATION)?;
+        tx.pragma_update(None, "user_version", 5)?;
         tx.commit()?;
     }
     Ok(())
@@ -413,6 +424,11 @@ mod tests {
             ] {
                 assert!(columns.iter().any(|name| name == expected), "missing {expected}");
             }
+            let event_columns: Vec<String> = conn
+                .prepare("PRAGMA table_info(events)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            assert!(event_columns.iter().any(|name| name == "risk_state"));
             conn.execute(
                 "INSERT INTO challenge_sessions
                  (id_hash, binding_hash, state, expires_at)
