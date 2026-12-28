@@ -1,4 +1,5 @@
 pub mod challenge;
+pub mod inspection;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

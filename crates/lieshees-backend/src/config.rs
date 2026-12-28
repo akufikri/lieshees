@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use lieshees_core::challenge::ChallengeExemptions;
+use lieshees_core::inspection::InspectionConfig;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -54,6 +55,8 @@ pub struct BackendConfig {
     pub challenge_cleanup_interval_secs: u64,
     #[serde(default)]
     pub challenge_exemptions: ChallengeExemptions,
+    #[serde(default)]
+    pub inspection: InspectionConfig,
 }
 
 fn default_challenge_ttl_secs() -> u64 {
@@ -263,6 +266,9 @@ impl BackendConfig {
         self.challenge_exemptions
             .validate()
             .map_err(|e| ConfigError::Invalid(format!("challenge_exemptions: {e}")))?;
+        self.inspection
+            .validate()
+            .map_err(|e| ConfigError::Invalid(format!("inspection: {e}")))?;
         if !(1..=3600).contains(&self.challenge_cleanup_interval_secs) {
             return Err(ConfigError::Invalid(
                 "challenge_cleanup_interval_secs must be between 1 and 3600".into(),
@@ -339,6 +345,40 @@ mod tests {
         assert_eq!(config.challenge_issue_window_secs, 60);
         assert_eq!(config.challenge_cleanup_interval_secs, 60);
         assert_eq!(config.challenge_exemptions, ChallengeExemptions::default());
+        assert_eq!(config.inspection, InspectionConfig::default());
+        assert!(!config.inspection.enabled);
+    }
+
+    #[test]
+    fn validates_inspection_config() {
+        let mut value = base_config();
+        value["inspection"] = serde_json::json!({"enabled": true});
+        let config: BackendConfig = serde_json::from_value(value.clone()).unwrap();
+        assert!(config.validate().is_err());
+
+        value["inspection"] = serde_json::json!({
+            "enabled": true,
+            "source_mode": "identified",
+            "retention": {"days": 7}
+        });
+        let config: BackendConfig = serde_json::from_value(value.clone()).unwrap();
+        assert!(config.validate().is_err());
+
+        value["inspection"] = serde_json::json!({
+            "enabled": true,
+            "source_mode": "pseudonymous",
+            "pseudonym_key_id": "insp-v1",
+            "trusted_proxies": ["127.0.0.1", "::1"],
+            "retention": {"days": 30, "max_records": 5000}
+        });
+        let config: BackendConfig = serde_json::from_value(value.clone()).unwrap();
+        config.validate().unwrap();
+
+        value["inspection"] = serde_json::json!({
+            "enabled": false,
+            "trusted_proxies": ["not-an-ip"]
+        });
+        assert!(serde_json::from_value::<BackendConfig>(value).is_err());
     }
 
     #[test]
