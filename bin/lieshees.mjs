@@ -318,9 +318,8 @@ function dbHasAdmin() {
 
 function randomPassword() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
-  const bytes = crypto.randomBytes(24);
   let out = "";
-  for (let i = 0; i < 24; i += 1) out += chars[bytes[i] % chars.length];
+  for (let i = 0; i < 24; i += 1) out += chars[crypto.randomInt(0, chars.length)];
   return out;
 }
 
@@ -351,7 +350,7 @@ function ensureAdmin() {
   ].join("\n");
   fs.writeFileSync(ADMIN_FILE, content);
   chmodSafe(ADMIN_FILE, 0o600);
-  return { created: true, password };
+  return { created: true };
 }
 
 function printAdminNotice(admin) {
@@ -359,8 +358,7 @@ function printAdminNotice(admin) {
   log("");
   log("First-run admin created:");
   log(`  Username: ${ADMIN_USERNAME}`);
-  log(`  Password: ${admin.password}`);
-  log(`  TOTP secret and recovery codes: ${ADMIN_FILE}`);
+  log(`  Credentials, TOTP secret and recovery codes: ${ADMIN_FILE}`);
   log(`  Keep ${ADMIN_FILE} private; secrets are shown only at creation.`);
 }
 

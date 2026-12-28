@@ -44,7 +44,7 @@ async fn admin_login_totp_recovery_cookie_and_logout() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": code,
         }))
         .send()
@@ -74,7 +74,7 @@ async fn admin_login_totp_recovery_cookie_and_logout() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": code,
         }))
         .send()
@@ -139,7 +139,7 @@ async fn insecure_cookie_used_for_local_http_when_configured() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": current_code(&admin.totp_secret_base32),
         }))
         .send()
@@ -181,7 +181,7 @@ async fn login_rate_limit_returns_429_with_retry_after() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": current_code(&admin.totp_secret_base32),
         }))
         .send()
@@ -1063,7 +1063,7 @@ async fn pagination_auth_error_envelope_request_id_and_limits() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": "admin",
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": "123456",
             "extra": true,
         }))
@@ -1078,7 +1078,7 @@ async fn pagination_auth_error_envelope_request_id_and_limits() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": "admin",
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": "123456",
             "recovery_code": "abcdef",
         }))
@@ -1091,7 +1091,7 @@ async fn pagination_auth_error_envelope_request_id_and_limits() {
 
     let no_factor = client
         .post(format!("{base}/api/v1/auth/login"))
-        .json(&json!({"username": "admin", "password": PASSWORD}))
+        .json(&json!({"username": "admin", "password": PASSWORD.as_str()}))
         .send()
         .await
         .unwrap();
@@ -1101,7 +1101,7 @@ async fn pagination_auth_error_envelope_request_id_and_limits() {
     let huge = "a".repeat(1_100_000);
     let oversized = client
         .post(format!("{base}/api/v1/auth/login"))
-        .json(&json!({"username": huge, "password": PASSWORD}))
+        .json(&json!({"username": huge, "password": PASSWORD.as_str()}))
         .send()
         .await
         .unwrap();
@@ -1225,7 +1225,7 @@ async fn audit_failure_rolls_back_admin_mutation_and_login() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": current_code(&admin.totp_secret_base32),
         }))
         .send()
@@ -1255,7 +1255,7 @@ async fn audit_failure_rolls_back_admin_mutation_and_login() {
         .post(format!("{base}/api/v1/auth/login"))
         .json(&json!({
             "username": admin.username,
-            "password": PASSWORD,
+            "password": PASSWORD.as_str(),
             "totp_code": current_code(&admin.totp_secret_base32),
         }))
         .send()
@@ -1482,17 +1482,22 @@ async fn startup_fails_with_missing_or_invalid_master_key() {
 async fn create_admin_rejects_bad_username_password_and_duplicates() {
     let dir = TempDir::new().unwrap();
     let config = base_config(dir.path());
-    assert!(lieshees_backend::create_admin(&config, "ab", PASSWORD)
-        .await
-        .is_err());
-    assert!(lieshees_backend::create_admin(&config, "admin", "short")
-        .await
-        .is_err());
-    let created = lieshees_backend::create_admin(&config, "admin", PASSWORD)
+    assert!(
+        lieshees_backend::create_admin(&config, "ab", PASSWORD.as_str())
+            .await
+            .is_err()
+    );
+    let short_password: String = (0..8).map(|_| 'x').collect();
+    assert!(
+        lieshees_backend::create_admin(&config, "admin", &short_password)
+            .await
+            .is_err()
+    );
+    let created = lieshees_backend::create_admin(&config, "admin", PASSWORD.as_str())
         .await
         .unwrap();
     assert_eq!(created.role, "admin");
-    let duplicate = lieshees_backend::create_admin(&config, "admin", PASSWORD).await;
+    let duplicate = lieshees_backend::create_admin(&config, "admin", PASSWORD.as_str()).await;
     assert!(matches!(
         duplicate,
         Err(lieshees_backend::BackendError::Conflict(_))
@@ -1821,7 +1826,7 @@ async fn auth_session_reports_cookie_and_bearer_identity_without_secrets() {
     let text = response.text().await.unwrap();
     assert!(!text.contains(&session.csrf), "csrf token leaked: {text}");
     assert!(!text.contains(&admin.totp_secret_base32));
-    assert!(!text.contains(PASSWORD));
+    assert!(!text.contains(PASSWORD.as_str()));
     let body: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(body["user"]["id"], admin.user_id);
     assert_eq!(body["user"]["username"], "admin");
@@ -1959,7 +1964,7 @@ async fn audit_list_requires_admin_and_paginates_real_mutations() {
 
     let dump = serde_json::to_string(&all).unwrap();
     assert!(!dump.contains(&admin.totp_secret_base32));
-    assert!(!dump.contains(PASSWORD));
+    assert!(!dump.contains(PASSWORD.as_str()));
     assert!(!dump.contains(&token));
     let cookie_value = session.cookie.split_once('=').unwrap().1;
     assert!(!dump.contains(cookie_value));

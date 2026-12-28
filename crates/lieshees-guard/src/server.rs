@@ -2033,9 +2033,12 @@ mod tests {
     #[test]
     fn replay_cache_pins_nonce_to_binding_and_stays_bounded() {
         let cache = ReplayCache::default();
-        assert!(cache.accept("nonce-a", "binding-a", 200, 100));
-        assert!(cache.accept("nonce-a", "binding-a", 200, 101));
-        assert!(!cache.accept("nonce-a", "binding-b", 200, 102));
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let binding_a = uuid::Uuid::new_v4().to_string();
+        let binding_b = uuid::Uuid::new_v4().to_string();
+        assert!(cache.accept(&nonce, &binding_a, 200, 100));
+        assert!(cache.accept(&nonce, &binding_a, 200, 101));
+        assert!(!cache.accept(&nonce, &binding_b, 200, 102));
         for index in 0..(REPLAY_CACHE_MAX + 32) {
             let nonce = format!("nonce-{index}");
             assert!(cache.accept(&nonce, "binding", 10_000, 100));
