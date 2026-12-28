@@ -407,38 +407,6 @@ fn canonicalize_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-fn is_non_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_non_public_v4(v4),
-        IpAddr::V6(v6) => is_non_public_v6(v6),
-    }
-}
-
-fn is_non_public_v4(v4: Ipv4Addr) -> bool {
-    let octets = v4.octets();
-    v4.is_private()
-        || v4.is_loopback()
-        || v4.is_link_local()
-        || v4.is_broadcast()
-        || v4.is_documentation()
-        || v4.is_multicast()
-        || v4.is_unspecified()
-        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
-        || (octets[0] == 192 && octets[1] == 0 && octets[2] == 0)
-        || (octets[0] == 198 && matches!(octets[1], 18 | 19))
-}
-
-fn is_non_public_v6(v6: Ipv6Addr) -> bool {
-    let segments = v6.segments();
-    v6.is_loopback()
-        || v6.is_unspecified()
-        || v6.is_multicast()
-        || (segments[0] & 0xfe00) == 0xfc00
-        || (segments[0] & 0xffc0) == 0xfe80
-        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
-        || v6.to_ipv4_mapped().is_some_and(is_non_public_v4)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

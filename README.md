@@ -231,7 +231,9 @@ fields are coarse `country_code`, `region`, `city`, `asn`, `asn_org`,
 (`ok`, `private_or_reserved`, `missing_db`, `stale_db`, `lookup_failed`,
 `not_attempted`, `unknown`). Private, loopback, link-local, documentation,
 multicast, CGNAT and reserved ranges return a non-geographic status instead of
-fabricated values. Raw source IPs are not persisted or logged.
+fabricated values. The resulting bounded `GeoContext` is stored with the
+inspection observation (status, coarse fields, source label and build
+provenance) without the raw source IP.
 
 IP2Location LITE DB11 + ASN LITE MMDB are the documented reference pair (CC
 BY-SA 4.0; other GeoLite2-compatible MMDB files with the same field names work
@@ -250,7 +252,9 @@ Runbook:
    available, or leave the IPv6 paths unset to report `missing_db` gaps.
 2. Verify each download against its `.md5` file before placing it. Example:
    `md5 -q IP2LOCATION-LITE-DB11.MMDB` and compare with the vendor checksum.
-3. Configure Guard's `inspection` section (disabled by default), for example:
+3. Configure Guard's `inspection` section (disabled by default; backend
+   `inspection` must also be enabled for ingestion, and Guard needs
+   `inspection_pseudonym_key_path` for pseudonymous capture), for example:
 
 ```json
 {

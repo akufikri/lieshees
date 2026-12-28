@@ -1362,6 +1362,7 @@ dependencies = [
  "http",
  "lieshees-core",
  "lieshees-guard",
+ "mmdb-writer",
  "reqwest",
  "rusqlite",
  "serde",

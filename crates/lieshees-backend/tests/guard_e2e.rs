@@ -3,8 +3,8 @@ mod common;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::*;
-use mmdb_writer::{ipnet::IpNet, IpVersion, Writer};
 use lieshees_core::ValidatedSnapshot;
+use mmdb_writer::{ipnet::IpNet, IpVersion, Writer};
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
