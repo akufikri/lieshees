@@ -265,6 +265,7 @@ mod tests {
             challenge_issue_window_secs: 60,
             challenge_cleanup_interval_secs: 60,
             challenge_exemptions: lieshees_core::challenge::ChallengeExemptions::default(),
+            inspection: lieshees_core::inspection::InspectionConfig::default(),
         }
     }
 

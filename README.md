@@ -161,6 +161,30 @@ The backend stops accepting new telemetry when the events table reaches
 events until capacity is available. Duplicate-only retries remain accepted at
 capacity. These counters do not establish complete historical coverage.
 
+### Inspection privacy contract
+
+Deep attacker inspection is an opt-in contract defined in `lieshees-core`
+(`inspection` configuration section, disabled by default). When disabled, the
+nine-field event shape above is unchanged. The contract allows bounded method,
+status class, duration, outcome, approved route labels, risk/reason IDs, a
+bounded client class, and derived geo/ASN fields with explicit missing or
+unknown status. Raw paths, queries, cookies, authorization headers, request
+bodies, full user-agent strings, secrets and raw IP addresses are forbidden in
+inspection records, logs and default API output.
+
+Source modes are `none`, `pseudonymous` (keyed HMAC-SHA256 source key, no raw IP
+persisted or forwarded) and `identified` (raw-IP persistence, gated on the
+encryption, access and retention controls tracked in #7 and #60). Forwarding
+headers are ignored unless the immediate peer is listed in
+`inspection.trusted_proxies`; malformed or oversized chains fall back to the
+peer address. Enabling pseudonymous inspection requires a `pseudonym_key_id` and
+a bounded retention setting (`days` or `max_records`).
+
+Guard sees only traffic routed through it. Geo/ASN and client-class values are
+approximate context, not proof of identity or malicious intent. Capture and
+storage are implemented separately under #80; configuration currently validates
+the contract only.
+
 ## Experimental decoy lab
 
 `lieshees-decoy-lab` is a separate, non-production synthetic service for the

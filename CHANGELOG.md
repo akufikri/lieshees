@@ -2,6 +2,17 @@
 
 All notable changes to Lieshees are documented here.
 
+## [Unreleased]
+
+### Added
+
+- Defined the opt-in inbound inspection privacy contract (#79): bounded
+  `InspectionConfig` defaults (disabled), pseudonymous source-key derivation,
+  trusted-proxy IPv4/IPv6 resolution, route labels, reason IDs, client classes,
+  geo/ASN statuses with explicit missing/unknown values, retention metadata and
+  backend config validation. Identified raw-IP mode remains gated on #7/#60 and
+  baseline nine-field telemetry is unchanged when inspection is disabled.
+
 ## [0.2.0] - 2026-12-26
 
 ### Fixed
