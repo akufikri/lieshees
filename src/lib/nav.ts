@@ -1,6 +1,5 @@
 import {
   Activity,
-  BookOpen,
   Boxes,
   Castle,
   CircleHelp,
@@ -147,12 +146,6 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: "Resources",
     items: [
-      {
-        title: "Documentation",
-        href: "/docs",
-        icon: BookOpen,
-        subtitle: "Backend API, verification flow and operating notes.",
-      },
       {
         title: "Help",
         href: "/help",

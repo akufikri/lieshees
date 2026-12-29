@@ -92,7 +92,7 @@ export default function HelpPage() {
               a clearly labeled client-side sandbox only.
             </p>
             <p>
-              See <TextLink href="/docs">Documentation</TextLink> for endpoint
+              See <TextLink href="/docs/">Documentation</TextLink> for endpoint
               shapes and current backend limits.
             </p>
           </div>
