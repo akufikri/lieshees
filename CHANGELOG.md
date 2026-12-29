@@ -4,6 +4,14 @@ All notable changes to Lieshees are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Restyled the Guard visitor challenge interstitial to match the dashboard
+  practice dungeon (`/challenge/`): light card and beveled green maze, knight
+  and exit flag glyphs, arrow controls, reset action, row/column feedback and
+  text-only mode preserved while still rendering only server-provided known
+  cells (#98).
+
 ### Added
 
 - Defined the opt-in inbound inspection privacy contract (#79): bounded

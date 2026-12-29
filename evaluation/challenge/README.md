@@ -28,7 +28,7 @@ aggregate. Neither test uses a real network target.
    domain. Use a disposable local runtime and synthetic demo data.
 2. Open the Guard challenge interstitial in a browser. Toggle **Text-only
    mode** before the first move, solve the route with keyboard arrows or the
-   labelled N/W/E/S buttons, and confirm the clearance cookie allows the
+   labelled direction buttons, and confirm the clearance cookie allows the
    protected route.
 3. Open a second session and let it expire without moving. Trigger cleanup or
    wait for the cleanup interval, then inspect
