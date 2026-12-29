@@ -3,63 +3,305 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <meta name="lieshees-allowed-ancestors" content="__LIESHEES_ALLOWED_ANCESTORS__">
 <title>Verification required</title>
 <style>
-:root { color-scheme: light dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+:root {
+  color-scheme: light;
+  font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --background: #f4f5f1;
+  --foreground: #18211d;
+  --card: #ffffff;
+  --primary: #176947;
+  --primary-foreground: #ffffff;
+  --secondary: #eef1eb;
+  --muted: #eef1eb;
+  --muted-foreground: #5c695f;
+  --border: #dce2da;
+  --ring: #37835f;
+}
 * { box-sizing: border-box; }
-body { margin: 0; padding: 20px; display: grid; place-items: center; min-height: 100vh; background: #f3f3ee; color: #18211d; }
-main { width: min(100%, 520px); background: #ffffff; border: 1px solid #c9d2cc; border-radius: 12px; padding: 20px; }
-h1 { margin: 0 0 8px; font-size: 1.35rem; }
-p { line-height: 1.5; }
-#status { min-height: 1.5em; }
-#visual { display: grid; gap: 2px; width: min(100%, 420px); margin: 16px auto; padding: 6px; background: #e5eee0; border: 2px solid #224632; border-radius: 8px; }
+[hidden] { display: none !important; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  padding: 24px 16px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 14px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+main {
+  width: min(100%, 760px);
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 1px 2px #22372704;
+}
+.panel-head { padding: 20px 24px 12px; }
+h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.42px;
+}
+#status {
+  margin: 6px 0 0;
+  min-height: 1.5em;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+}
+#challenge { padding: 0 24px 24px; }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--muted);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}
+.segment {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: 0 1px 2px #22372712;
+}
+.quiet { color: var(--muted-foreground); font-size: 12px; }
+#objective {
+  margin: 8px 0 0;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+#visual {
+  display: grid;
+  gap: 0;
+  width: min(100%, 420px);
+  margin: 18px auto 12px;
+  overflow: hidden;
+  border: 5px solid #224632;
+  border-radius: 10px;
+  background: #e2edce;
+}
 #visual.text-mode { display: none; }
-.cell { aspect-ratio: 1; display: grid; place-items: center; font: 700 0.85rem/1 ui-monospace, monospace; color: #173624; background: #f4f8f0; }
-.cell.wall { background: #487251; color: #ffffff; border: 1px solid #294c37; }
-.cell.exit { outline: 2px solid #7a4300; }
-.cell.rune { outline: 2px dashed #5b2e91; }
-.cell.player { background: #c9ed8a; }
-.controls { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 14px 0; }
-button, .continue { font: inherit; min-height: 44px; min-width: 52px; padding: 8px 14px; border-radius: 8px; border: 1px solid #2d5b42; background: #176947; color: #ffffff; cursor: pointer; text-decoration: none; display: inline-grid; place-items: center; }
-button:hover, .continue:hover { background: #0f5135; }
-button:disabled { opacity: 0.55; cursor: wait; }
-button:focus-visible, input:focus-visible, .continue:focus-visible { outline: 3px solid #86510b; outline-offset: 3px; }
-button.secondary { background: transparent; color: #176947; }
-.note { font-size: 0.9rem; color: #40524a; }
-.meta { display: flex; flex-wrap: wrap; gap: 10px 18px; font-size: 0.95rem; }
-.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
-@media (prefers-color-scheme: dark) { body { background: #101613; color: #eef4ef; } main { background: #18211d; border-color: #3c4b42; } .note { color: #b8c7be; } .meta { color: #dce8df; } #visual { background: #1d2b23; } .cell { background: #24352b; color: #eef4ef; } .cell.player { background: #3f6b4a; } .cell.wall { background: #426b50; } }
+.cell {
+  position: relative;
+  aspect-ratio: 1;
+  min-width: 0;
+  display: grid;
+  place-items: center;
+  color: #173624;
+  background: #e7eedb;
+  box-shadow: inset 0 0 0 1px rgba(34, 70, 50, 0.035);
+}
+.cell.floor { background: #e2edce; }
+.cell.wall {
+  background: #487251;
+  border: 1px solid #294c37;
+  box-shadow: inset 0 3px #779463, inset 0 -4px #32513c;
+}
+.cell.exit { background: #e2edce; }
+.cell.rune {
+  background: #e2edce;
+  box-shadow: inset 0 0 0 2px rgba(91, 46, 145, 0.2);
+}
+.cell.player { background: #e2edce; box-shadow: none; }
+.player-glyph {
+  color: #173624;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "Apple Symbols", serif;
+  font-size: clamp(16px, 4.2vw, 24px);
+  font-weight: 700;
+  line-height: 1;
+}
+.flag-glyph { width: 62%; height: 62%; color: #b96618; }
+.rune-glyph {
+  color: #5b2e91;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", serif;
+  font-size: clamp(12px, 3.2vw, 18px);
+  line-height: 1;
+}
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px 0 10px;
+}
+button, .continue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+button:hover, .continue:hover, .focus-controls:hover { background: var(--muted); }
+button:focus-visible, input:focus-visible, .continue:focus-visible, .focus-controls:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px rgba(55, 131, 95, 0.2);
+}
+button:disabled { opacity: 0.45; pointer-events: none; }
+button.icon-button { width: 40px; height: 40px; padding: 0; }
+button.icon-button svg { width: 17px; height: 17px; }
+button.primary, .continue {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+button.primary:hover, .continue:hover { background: #0f5135; }
+button.secondary { background: var(--card); border-color: var(--border); }
+#summary {
+  margin: 0;
+  min-height: 20px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 16px;
+  margin: 4px 0 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+.meta strong { color: var(--foreground); font-weight: 600; }
+.note {
+  margin: 10px 0 0;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.text-mode-label { margin-top: 14px; }
+.text-mode-label input { margin: 0 6px 0 0; vertical-align: middle; accent-color: var(--primary); }
+.action-row { margin: 12px 0 0; }
+.focus-wrap { display: flex; justify-content: center; margin: 12px 0 0; }
+.focus-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.focus-controls svg { width: 17px; height: 17px; }
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  body { padding: 12px; }
+  main { border-radius: 11px; }
+  .panel-head { padding: 16px 16px 10px; }
+  #challenge { padding: 0 16px 18px; }
+  #visual { margin-top: 14px; }
+  .quiet { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
 </style>
 </head>
 <body>
 <main id="main">
-  <h1>Verify to continue</h1>
-  <p id="status" role="status" aria-live="polite">Starting verification…</p>
+  <header class="panel-head">
+    <h1>Verify to continue</h1>
+    <p id="status" role="status" aria-live="polite">Starting verification…</p>
+  </header>
   <section id="challenge" hidden aria-labelledby="challenge-heading">
     <h2 id="challenge-heading" class="visually-hidden">Dungeon verification</h2>
-    <p id="objective" class="note"></p>
-    <div id="visual" role="presentation" aria-hidden="true"></div>
+    <div class="toolbar">
+      <span class="segmented" aria-hidden="true"><span class="segment">Dungeon</span></span>
+      <span class="quiet">No time limit · No sound</span>
+    </div>
+    <p id="objective"></p>
+    <div id="visual" role="img" aria-label="Dungeon map; enable text-only mode for a text description"></div>
+    <div class="controls" role="group" aria-label="Move directions">
+      <button type="button" class="icon-button" data-direction="W" aria-label="Move west" title="Move west">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+      </button>
+      <button type="button" class="icon-button" data-direction="N" aria-label="Move north" title="Move north">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+      </button>
+      <button type="button" class="icon-button" data-direction="S" aria-label="Move south" title="Move south">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+      </button>
+      <button type="button" class="icon-button" data-direction="E" aria-label="Move east" title="Move east">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+      </button>
+      <button type="button" id="reset" class="icon-button" aria-label="Start a new challenge" title="Start a new challenge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+      </button>
+    </div>
     <p id="summary">Loading current position…</p>
     <div class="meta">
       <span>Moves left: <strong id="moves">—</strong></span>
       <span>Attempts left: <strong id="attempts">—</strong></span>
     </div>
-    <div class="controls" role="group" aria-label="Move directions">
-      <button type="button" data-direction="N" aria-label="Move north">N</button>
-      <button type="button" data-direction="W" aria-label="Move west">W</button>
-      <button type="button" data-direction="E" aria-label="Move east">E</button>
-      <button type="button" data-direction="S" aria-label="Move south">S</button>
-    </div>
-    <p class="note">
+    <p class="note text-mode-label">
       <label><input type="checkbox" id="text-mode"> Text-only mode (hides the visual map; controls and state are unchanged)</label>
     </p>
     <p class="note">Use the labelled direction buttons or arrow keys. There is no timing pressure and no minimum solve time.</p>
-    <div class="controls">
+    <div class="controls action-row">
       <button type="button" id="restart" class="secondary" hidden>Start a new challenge</button>
       <a id="continue" class="continue" href="" hidden>Continue</a>
+    </div>
+    <div class="focus-wrap">
+      <button type="button" id="focus-controls" class="focus-controls">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+        Show direction controls
+      </button>
     </div>
     <p id="live" role="status" aria-live="polite" class="visually-hidden"></p>
   </section>
@@ -76,14 +318,19 @@ button.secondary { background: transparent; color: #176947; }
   const movesEl = $("moves");
   const attemptsEl = $("attempts");
   const restartEl = $("restart");
+  const resetEl = $("reset");
   const continueEl = $("continue");
   const textMode = $("text-mode");
+  const focusControls = $("focus-controls");
   const allowedAncestors = (() => {
     try {
       const raw = document.querySelector('meta[name="lieshees-allowed-ancestors"]').content;
       return raw.split(",").map((value) => value.trim()).filter((value) => value.length > 0);
     } catch (_) { return []; }
   })();
+  const FLAG_SVG = '<svg class="flag-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M5 5c3-2 5 2 8 1s4-1 6-1v8c-2 0-3 1-6 2s-5-3-8-1z" fill="currentColor"/></svg>';
+  const KNIGHT = '<span class="player-glyph" aria-hidden="true">♞</span>';
+  const RUNE = '<span class="rune-glyph" aria-hidden="true">✦</span>';
   let session = null;
   let seq = 0;
   let busy = false;
@@ -101,6 +348,7 @@ button.secondary { background: transparent; color: #176947; }
       button.disabled = disabled;
     });
     restartEl.disabled = disabled;
+    resetEl.disabled = disabled;
   }
 
   async function parseResponse(response) {
@@ -137,18 +385,13 @@ button.secondary { background: transparent; color: #176947; }
       for (let x = 0; x < observation.width; x += 1) {
         const cell = document.createElement("span");
         const known = cells.get(x + "," + y);
-        cell.className = "cell";
-        if (known) {
-          cell.classList.add(known.kind);
-          cell.textContent = known.kind === "wall" ? "#"
-            : known.kind === "exit" ? "E"
-            : known.kind === "rune" ? "R" : ".";
-        } else {
-          cell.textContent = "";
-        }
+        const kind = known && ["wall", "floor", "exit", "rune"].includes(known.kind) ? known.kind : "unknown";
+        cell.className = "cell " + kind;
+        if (kind === "exit") cell.innerHTML = FLAG_SVG;
+        else if (kind === "rune") cell.innerHTML = RUNE;
         if (x === pos.x && y === pos.y) {
-          cell.classList.add("player");
-          cell.textContent = "P";
+          cell.className = "cell player";
+          cell.innerHTML = KNIGHT;
         }
         visual.appendChild(cell);
       }
@@ -181,6 +424,7 @@ button.secondary { background: transparent; color: #176947; }
     announce(message);
     restartEl.hidden = false;
     restartEl.disabled = false;
+    resetEl.disabled = false;
     session = null;
   }
 
@@ -278,7 +522,13 @@ button.secondary { background: transparent; color: #176947; }
     visual.classList.toggle("text-mode", textMode.checked);
     if (textMode.checked) announce("Text-only mode. Use the labelled direction buttons.");
   });
+  focusControls.addEventListener("click", () => {
+    const first = document.querySelector("button[data-direction]");
+    if (first) first.focus();
+    announce("Direction controls are focused below.");
+  });
   restartEl.addEventListener("click", start);
+  resetEl.addEventListener("click", start);
   start();
 })();
 </script>
